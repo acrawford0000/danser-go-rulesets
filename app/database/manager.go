@@ -55,14 +55,12 @@ func Init() error {
 
 	var err error
 
-	songsDir, err = filepath.Abs(settings.General.GetSongsDir())
-	if err != nil {
-		return fmt.Errorf("invalid song path given: %s", settings.General.GetSongsDir())
-	}
-
-	_, err = os.Open(songsDir)
-	if os.IsNotExist(err) {
-		return fmt.Errorf("%s does not exist", songsDir)
+	songsDir = ""
+	if settings.General.HasStableSongs() {
+		songsDir, err = filepath.Abs(settings.General.GetSongsDir())
+		if err != nil {
+			return fmt.Errorf("invalid song path given: %s", settings.General.GetSongsDir())
+		}
 	}
 
 	migrations = []Migration{
@@ -149,41 +147,61 @@ func Init() error {
 		return err
 	}
 
-	if currentPreVersion != databaseVersion {
-		migrateBeatmaps()
-	}
-
-	_, err = dbFile.Exec("REPLACE INTO info (key, value) VALUES ('version', ?)", strconv.FormatInt(databaseVersion, 10))
-	if err != nil {
-		return err
+	if songsDir != "" {
+		if currentPreVersion != databaseVersion {
+			migrateBeatmaps()
+		}
+		_, err = dbFile.Exec("REPLACE INTO info (key, value) VALUES ('version', ?)", strconv.FormatInt(databaseVersion, 10))
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
 func LoadBeatmaps(skipDatabaseCheck bool, importListener ImportListener) []*beatmap.BeatMap {
-	var unpackedMaps []string
-	if settings.General.UnpackOszFiles {
-		unpackedMaps = unpackMaps()
+	maps := LoadPlayableBeatmaps(skipDatabaseCheck, importListener)
+	return slices.DeleteFunc(maps, func(b *beatmap.BeatMap) bool { return b.Mode != 0 })
+}
+
+func LoadPlayableBeatmaps(skipDatabaseCheck bool, importListener ImportListener) []*beatmap.BeatMap {
+	var allMaps []*beatmap.BeatMap
+	if songsDir != "" {
+		var unpackedMaps []string
+		if settings.General.UnpackOszFiles {
+			unpackedMaps = unpackMaps()
+		}
+		importMaps(skipDatabaseCheck, unpackedMaps, importListener)
+		allMaps = loadBeatmapsFromDatabase()
 	}
 
-	importMaps(skipDatabaseCheck, unpackedMaps, importListener)
-
-	log.Println("DatabaseManager: Loading beatmaps from database...")
-
-	allMaps := loadBeatmapsFromDatabase()
-
-	stdMaps := make([]*beatmap.BeatMap, 0, len(allMaps)/2)
-
+	seen := make(map[string]struct{}, len(allMaps))
+	maps := make([]*beatmap.BeatMap, 0, len(allMaps))
 	for _, b := range allMaps {
-		if b.Mode == 0 {
-			stdMaps = append(stdMaps, b)
+		if b.Mode == 0 || b.Mode == beatmap.ModeTaiko {
+			key := strings.ToLower(b.MD5)
+			if _, duplicate := seen[key]; duplicate && key != "" {
+				continue
+			}
+			seen[key] = struct{}{}
+			maps = append(maps, b)
 		}
 	}
-
-	log.Println("DatabaseManager: Loaded", len(stdMaps), "total.")
-
-	return stdMaps
+	lib, err := settings.General.LazerLibrary()
+	if err != nil {
+		log.Println("DatabaseManager:", err)
+	}
+	for _, mode := range []string{"osu", "taiko"} {
+		for _, chart := range lib.Charts(mode) {
+			key := strings.ToLower(chart.MD5)
+			if _, duplicate := seen[key]; !duplicate {
+				maps = append(maps, beatmap.NewLazerBeatMap(chart))
+			}
+		}
+	}
+	log.Println("DatabaseManager: Loaded", len(maps), "unique playable charts.")
+	return maps
 }
 
 func unpackMaps() (dirs []string) {
@@ -421,7 +439,7 @@ func UpdateStarRating(maps []*beatmap.BeatMap, progressListener func(processed, 
 	var toCalculate []*beatmap.BeatMap
 
 	for _, b := range maps {
-		if b.Mode == 0 && (b.Stars < 0 || b.StarsVersion < difficultyCalc.GetVersion()) {
+		if b.LazerChart == nil && b.Mode == 0 && (b.Stars < 0 || b.StarsVersion < difficultyCalc.GetVersion()) {
 			toCalculate = append(toCalculate, b)
 		}
 	}
@@ -537,6 +555,9 @@ func pushSRToDB(maps []*beatmap.BeatMap) {
 }
 
 func UpdatePlayStats(beatmap *beatmap.BeatMap) {
+	if beatmap.LazerChart != nil || dbFile == nil {
+		return
+	}
 	_, err := dbFile.Exec("UPDATE beatmaps SET playCount = ?, lastPlayed = ? WHERE dir = ? AND file = ?", beatmap.PlayCount, beatmap.LastPlayed, beatmap.Dir, beatmap.File)
 	if err != nil {
 		log.Println(err)
@@ -544,6 +565,9 @@ func UpdatePlayStats(beatmap *beatmap.BeatMap) {
 }
 
 func UpdateLocalOffset(beatmap *beatmap.BeatMap) {
+	if beatmap.LazerChart != nil || dbFile == nil {
+		return
+	}
 	_, err := dbFile.Exec("UPDATE beatmaps SET localOffset = ? WHERE dir = ? AND file = ?", beatmap.LocalOffset, beatmap.Dir, beatmap.File)
 	if err != nil {
 		log.Println(err)

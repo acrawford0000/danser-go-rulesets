@@ -11,6 +11,15 @@ type FileMap struct {
 	pathCache map[string]string
 }
 
+// NewNamedFileMap maps original filenames to their absolute storage paths.
+func NewNamedFileMap(paths map[string]string) *FileMap {
+	names := make(map[string]string, len(paths))
+	for name, path := range paths {
+		names[strings.ToLower(strings.ReplaceAll(filepath.Clean(name), "\\", "/"))] = path
+	}
+	return &FileMap{pathCache: names}
+}
+
 func NewFileMap(path string) (*FileMap, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil, err
@@ -41,6 +50,9 @@ func (f *FileMap) GetFile(path string) (string, error) {
 	fPath := strings.TrimPrefix(strings.ReplaceAll(strings.ToLower(path), "\\", "/"), sPath)
 
 	if resolved, ok := f.pathCache[fPath]; ok {
+		if filepath.IsAbs(resolved) {
+			return resolved, nil
+		}
 		return filepath.Join(f.path, resolved), nil
 	}
 
@@ -51,7 +63,11 @@ func (f *FileMap) GetMap() map[string]string {
 	retMap := make(map[string]string)
 
 	for k, v := range f.pathCache {
-		retMap[k] = filepath.Join(f.path, v)
+		if filepath.IsAbs(v) {
+			retMap[k] = v
+		} else {
+			retMap[k] = filepath.Join(f.path, v)
+		}
 	}
 
 	return retMap

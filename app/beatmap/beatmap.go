@@ -12,6 +12,7 @@ import (
 	"github.com/wieku/danser-go/app/audio"
 	"github.com/wieku/danser-go/app/beatmap/difficulty"
 	"github.com/wieku/danser-go/app/beatmap/objects"
+	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/framework/files"
 )
@@ -66,7 +67,8 @@ type BeatMap struct {
 
 	LocalOffset int
 
-	pathCache *files.FileMap
+	pathCache  *files.FileMap
+	LazerChart *lazer.Chart
 
 	stackCalcCache map[int64]bool
 }
@@ -83,6 +85,29 @@ func NewBeatMap() *BeatMap {
 	}
 
 	return beatMap
+}
+
+func NewLazerBeatMap(chart *lazer.Chart) *BeatMap {
+	b := NewBeatMap()
+	b.LazerChart, b.pathCache = chart, chart.Media()
+	b.Artist, b.ArtistUnicode, b.Name, b.NameUnicode = chart.Artist, chart.ArtistUnicode, chart.Title, chart.TitleUnicode
+	b.Creator, b.Difficulty, b.Audio, b.Bg = chart.Author, chart.Difficulty, chart.Audio, chart.Background
+	b.ID, b.SetID, b.PreviewTime = chart.OnlineID, chart.SetID(), chart.PreviewTime
+	b.Length, b.MinBPM, b.MaxBPM, b.Stars = int(chart.Length), chart.BPM, chart.BPM, chart.Stars
+	b.MD5, b.Dir, b.File = chart.MD5, chart.SetKey(), chart.SHA256
+	b.Diff = difficulty.NewDifficulty(chart.HP, chart.CS, chart.OD, chart.AR)
+	b.SliderMultiplier, b.Timings.SliderMult, b.Timings.TickRate = 1, 1, 1
+	if chart.Mode == "taiko" {
+		b.Mode = ModeTaiko
+	}
+	return b
+}
+
+func (beatMap *BeatMap) ChartPath() string {
+	if beatMap.LazerChart != nil {
+		return beatMap.LazerChart.Path()
+	}
+	return filepath.Join(settings.General.GetSongsDir(), beatMap.Dir, beatMap.File)
 }
 
 func (beatMap *BeatMap) Reset() {
@@ -219,7 +244,10 @@ func (beatMap *BeatMap) UpdatePlayStats() {
 
 func (beatMap *BeatMap) getPathCache() *files.FileMap {
 	if beatMap.pathCache == nil {
-		beatMap.pathCache, _ = files.NewFileMap(filepath.Join(settings.General.GetSongsDir(), beatMap.Dir))
+		beatMap.pathCache, _ = files.NewFileMap(filepath.Dir(beatMap.ChartPath()))
+		if beatMap.pathCache == nil {
+			beatMap.pathCache = files.NewNamedFileMap(nil)
+		}
 	}
 
 	return beatMap.pathCache

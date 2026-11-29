@@ -17,6 +17,16 @@ import (
 )
 
 func openSkinFiles(name string) (*files.FileMap, error) {
+	if id, found := strings.CutPrefix(name, "lazer:"); found {
+		lib, err := settings.General.LazerLibrary()
+		if err != nil {
+			return nil, err
+		}
+		if entry := lib.Skin(id); entry != nil {
+			return entry.Media(), nil
+		}
+		return nil, fmt.Errorf("skin %s was not found in the osu!lazer library", id)
+	}
 	filename := name
 	if !filepath.IsAbs(filename) {
 		filename = filepath.Join(settings.General.GetSkinsDir(), filename)

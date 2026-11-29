@@ -21,3 +21,5 @@ danser-core.*
 libdanser*
 api.txt
 *.osr
+/app/lazer/bridge/bin/
+/app/lazer/bridge/obj/

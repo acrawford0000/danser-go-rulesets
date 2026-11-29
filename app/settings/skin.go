@@ -2,6 +2,7 @@ package settings
 
 import (
 	"io/ioutil"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -58,10 +59,42 @@ func (d *defaultsFactory) SkinOptions() []string {
 			})
 		}
 
-		skinCache = append([]string{"default"}, skinCache...)
 	}
 
-	return skinCache
+	options := append([]string{"default"}, skinCache...)
+	lib, _ := General.LazerLibrary()
+	if lib != nil {
+		seen := make(map[string]bool)
+		for _, entry := range lib.Skins {
+			if len(entry.Files) == 0 || entry.ID == "" || entry.Hash != "" && seen[entry.Hash] {
+				continue
+			}
+			seen[entry.Hash] = true
+			label := strings.ReplaceAll(entry.Name, "|", " ") + " (lazer)"
+			options = append(options, "lazer:"+entry.ID+"|"+label)
+		}
+	}
+	if data, _ := General.GetLazerDataDir(); data != "" {
+		folder := filepath.Join(data, "exports")
+		if entries, err := os.ReadDir(folder); err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() && strings.EqualFold(filepath.Ext(name), ".osk") && !strings.Contains(name, "|") {
+					options = append(options, filepath.Join(folder, name)+"|"+name+" (lazer export)")
+				}
+			}
+		}
+	}
+	sort.SliceStable(options[1:], func(i, j int) bool {
+		label := func(s string) string {
+			if _, name, ok := strings.Cut(s, "|"); ok {
+				return strings.ToLower(name)
+			}
+			return strings.ToLower(s)
+		}
+		return label(options[i+1]) < label(options[j+1])
+	})
+	return options
 }
 
 type skinCursor struct {

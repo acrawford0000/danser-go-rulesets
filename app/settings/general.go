@@ -1,8 +1,11 @@
 package settings
 
 import (
-	"github.com/wieku/danser-go/framework/env"
+	"os"
 	"path/filepath"
+
+	"github.com/wieku/danser-go/app/lazer"
+	"github.com/wieku/danser-go/framework/env"
 )
 
 var General = initGeneral()
@@ -22,13 +25,13 @@ func initGeneral() *general {
 
 type general struct {
 	// Directory that contains osu! songs
-	OsuSongsDir string `long:"true" label:"osu! Songs directory" path:"Select osu! Songs directory"`
+	OsuSongsDir string `long:"true" label:"osu!stable Songs directory" path:"Select osu!stable Songs directory"`
 
 	// Directory that contains osu! skins
-	OsuSkinsDir string `long:"true" label:"osu! Skins directory" path:"Select osu! Skins directory"`
+	OsuSkinsDir string `long:"true" label:"osu!stable Skins directory" path:"Select osu!stable Skins directory"`
 
-	LazerInstallDir string `long:"true" label:"osu!lazer installation" path:"Select the directory containing osu.Game.dll"`
-	LazerDataDir    string `long:"true" label:"osu!lazer data directory" path:"Select the osu!lazer data directory"`
+	LazerInstallDir string `skip:"true"`
+	LazerDataDir    string `long:"true" label:"osu!lazer folder" path:"Select the osu!lazer data folder (contains client.realm)" tooltip:"Leave blank to use the detected osu!lazer library. Includes beatmaps, skins, and local replays."`
 
 	// Directory that contains osu! replays
 	OsuReplaysDir string `long:"true" label:"osu! Replays directory" path:"Select osu! Replays directory" tooltip:"Don't use replays directory inside danser's directory!"`
@@ -41,50 +44,48 @@ type general struct {
 
 	// Whether import details should be shown. If false, only failures will be logged.
 	VerboseImportLogs bool
-
-	songsDir   *string
-	skinsDir   *string
-	replaysDir *string
 }
 
 func (g *general) GetSongsDir() string {
-	if g.songsDir == nil {
-		dir := filepath.Join(env.DataDir(), g.OsuSongsDir)
-
-		if filepath.IsAbs(g.OsuSongsDir) {
-			dir = g.OsuSongsDir
-		}
-
-		g.songsDir = &dir
-	}
-
-	return *g.songsDir
+	return generalPath(g.OsuSongsDir)
 }
 
 func (g *general) GetSkinsDir() string {
-	if g.skinsDir == nil {
-		dir := filepath.Join(env.DataDir(), g.OsuSkinsDir)
-
-		if filepath.IsAbs(g.OsuSkinsDir) {
-			dir = g.OsuSkinsDir
-		}
-
-		g.skinsDir = &dir
-	}
-
-	return *g.skinsDir
+	return generalPath(g.OsuSkinsDir)
 }
 
 func (g *general) GetReplaysDir() string {
-	if g.replaysDir == nil {
-		dir := filepath.Join(env.DataDir(), g.OsuReplaysDir)
+	return generalPath(g.OsuReplaysDir)
+}
 
-		if filepath.IsAbs(g.OsuReplaysDir) {
-			dir = g.OsuReplaysDir
-		}
-
-		g.replaysDir = &dir
+func generalPath(path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
 	}
+	return filepath.Join(env.DataDir(), path)
+}
 
-	return *g.replaysDir
+func (g *general) HasStableSongs() bool {
+	if g.OsuSongsDir == "" {
+		return false
+	}
+	info, err := os.Stat(g.GetSongsDir())
+	return err == nil && info.IsDir()
+}
+
+func (g *general) GetLazerDataDir() (string, error) {
+	return lazer.DataDir(generalPath(g.LazerDataDir), "")
+}
+
+func (g *general) GetLazerInstallDir() string {
+	data, _ := g.GetLazerDataDir()
+	return lazer.InstallDir(generalPath(g.LazerDataDir), generalPath(g.LazerInstallDir), data, "")
+}
+
+func (g *general) LazerLibrary() (*lazer.Library, error) {
+	data, err := g.GetLazerDataDir()
+	if err != nil {
+		return nil, err
+	}
+	return lazer.Open(data, g.GetLazerInstallDir())
 }

@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -15,11 +14,9 @@ import (
 // LazerBeatmapStatus reads lazer's optional local metadata cache. The hash
 // ensures an edited map never inherits the status of a different revision.
 func LazerBeatmapStatus(md5 string) string {
-	path := settings.General.LazerDataDir
+	path, _ := settings.General.GetLazerDataDir()
 	if path == "" {
-		if config, err := os.UserConfigDir(); err == nil {
-			path = filepath.Join(config, "osu")
-		}
+		path = settings.General.LazerDataDir
 	}
 	filename, err := filepath.Abs(filepath.Join(path, "online.db"))
 	if path == "" || err != nil || md5 == "" {
@@ -65,13 +62,5 @@ func LazerBeatmapStatus(md5 string) string {
 }
 
 func LazerInstallDir() string {
-	if settings.General.LazerInstallDir != "" {
-		return settings.General.LazerInstallDir
-	}
-	if runtime.GOOS == "windows" {
-		if local := os.Getenv("LOCALAPPDATA"); local != "" {
-			return filepath.Join(local, "osulazer", "current")
-		}
-	}
-	return ""
+	return settings.General.GetLazerInstallDir()
 }

@@ -12,12 +12,14 @@ import "C"
 
 import (
 	"github.com/wieku/danser-go/app"
+	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/framework/env"
 	"github.com/wieku/danser-go/launcher"
 	"os"
 )
 
 func main() {
+	lazer.RunWorker()
 	env.Init("danser")
 
 	if len(os.Args) == 1 {

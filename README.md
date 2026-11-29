@@ -26,6 +26,18 @@ As danser is in development phase, some things may break. If that happens please
 
 ## Running Danser
 
+### osu!lazer library on Windows
+
+Danser detects the default osu!lazer library and follows a moved library configured by lazer. To choose it manually, set **General → osu!lazer folder** to the folder containing `client.realm`. The osu!stable paths are optional. Imported beatmaps, skin entries, and local replays are available directly from lazer. Use **Play osu!taiko → Select Taiko map** for native No Mod charts and **Replay → Lazer replays** for local play history. The Windows package includes the library reader and uses the runtime supplied by osu!lazer.
+
+Danser groups duplicate beatmap entries by the chart MD5. The stable entry takes precedence when an identical chart is in both libraries. Revisions with different MD5 values stay available. Danser reads the original filename mappings from Realm and opens the SHA-256 files in place. [osu!lazer storage reference](https://github.com/ppy/osu/wiki/User-file-storage)
+
+To build the Windows library reader from source, use a .NET SDK. Place the resulting `Danser.Lazer.Library.dll` beside the Danser executable.
+
+```powershell
+dotnet build app/lazer/bridge/Danser.Lazer.Library.csproj -c Release -p:UseAppHost=false -o ./dist/lazer-reader
+```
+
 You can download the newest Windows/Linux 64-bit binaries from [releases](https://github.com/Wieku/danser-go/releases).
 
 After unpacking it to your desired directory, you need to run it using launcher (using `danser` executable) or

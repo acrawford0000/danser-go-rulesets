@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/wieku/danser-go/app/beatmap"
+	"github.com/wieku/danser-go/app/lazer"
+	"github.com/wieku/danser-go/framework/files"
 	"github.com/wieku/rplpa"
 )
 
@@ -46,6 +48,22 @@ type Replay struct {
 	BeatmapPath string
 	Actions     []ActionChange
 	Live        bool
+	Media       *files.FileMap
+}
+
+func LoadLazerLive(chart *lazer.Chart) (*Replay, error) {
+	if chart == nil || chart.Mode != "taiko" {
+		return nil, fmt.Errorf("native Taiko chart was not found in the osu!lazer library")
+	}
+	replay, err := LoadLive(chart.Path())
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(replay.Map.Metadata.MD5, chart.MD5) {
+		return nil, fmt.Errorf("osu!lazer chart contents do not match library hash %s", chart.MD5)
+	}
+	replay.Media = chart.Media()
+	return replay, nil
 }
 
 // LoadLive opens a native Taiko chart for local play.
@@ -83,6 +101,10 @@ func LoadReplay(replayPath, beatmapPath, songsDir string) (*Replay, error) {
 }
 
 func LoadReplayData(header *rplpa.Replay, beatmapPath, songsDir string) (*Replay, error) {
+	return LoadReplayFromLibrary(header, beatmapPath, songsDir, nil)
+}
+
+func LoadReplayFromLibrary(header *rplpa.Replay, beatmapPath, songsDir string, lib *lazer.Library) (*Replay, error) {
 	if header.PlayMode != beatmap.ModeTaiko {
 		return nil, fmt.Errorf("expected a Taiko replay (mode 1), found mode %d", header.PlayMode)
 	}
@@ -98,16 +120,27 @@ func LoadReplayData(header *rplpa.Replay, beatmapPath, songsDir string) (*Replay
 	}
 
 	var data []byte
-	if beatmapPath == "" {
-		beatmapPath, data, err = findBeatmap(songsDir, mapHash)
-	} else {
-		data, err = os.ReadFile(beatmapPath)
-		if err == nil && md5.Sum(data) != mapHash {
-			return nil, fmt.Errorf("beatmap file does not match replay hash %x", mapHash)
+	var media *files.FileMap
+	if chart := lib.Chart(header.BeatmapMD5); beatmapPath == "" && chart != nil && chart.Mode == "taiko" {
+		if raw, readErr := os.ReadFile(chart.Path()); readErr == nil && md5.Sum(raw) == mapHash {
+			beatmapPath, data, media = chart.Path(), raw, chart.Media()
 		}
 	}
-	if err != nil {
-		return nil, fmt.Errorf("read matching beatmap: %w", err)
+	if data == nil {
+		if beatmapPath == "" {
+			if songsDir == "" {
+				return nil, fmt.Errorf("no native Taiko beatmap matching MD5 %x in the configured libraries", mapHash)
+			}
+			beatmapPath, data, err = findBeatmap(songsDir, mapHash)
+		} else {
+			data, err = os.ReadFile(beatmapPath)
+			if err == nil && md5.Sum(data) != mapHash {
+				return nil, fmt.Errorf("beatmap file does not match replay hash %x", mapHash)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read matching beatmap: %w", err)
+		}
 	}
 
 	parsedMap, err := beatmap.ReadTaikoMap(bytes.NewReader(data))
@@ -115,7 +148,7 @@ func LoadReplayData(header *rplpa.Replay, beatmapPath, songsDir string) (*Replay
 		return nil, fmt.Errorf("parse beatmap %q: %w", beatmapPath, err)
 	}
 	parsedMap.Metadata.MD5 = hex.EncodeToString(mapHash[:])
-	return &Replay{Header: header, Map: parsedMap, BeatmapPath: beatmapPath, Actions: actions}, nil
+	return &Replay{Header: header, Map: parsedMap, BeatmapPath: beatmapPath, Actions: actions, Media: media}, nil
 }
 
 func findBeatmap(songsDir string, hash [md5.Size]byte) (string, []byte, error) {

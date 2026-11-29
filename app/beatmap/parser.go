@@ -151,7 +151,7 @@ var bufferPool = &sync.Pool{
 }
 
 func ParseBeatMap(beatMap *BeatMap) error {
-	file, err := os.Open(filepath.Join(settings.General.GetSongsDir(), beatMap.Dir, beatMap.File))
+	file, err := os.Open(beatMap.ChartPath())
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func ParseTimingPointsAndPauses(beatMap *BeatMap) {
 		return
 	}
 
-	file, err := os.Open(filepath.Join(settings.General.GetSongsDir(), beatMap.Dir, beatMap.File))
+	file, err := os.Open(beatMap.ChartPath())
 	if err != nil {
 		panic(err)
 	}
@@ -287,6 +287,18 @@ func ParseTimingPointsAndPauses(beatMap *BeatMap) {
 		}
 
 		switch currentSection {
+		case "General":
+			if beatMap.LazerChart != nil {
+				if arr := tokenizeN(line, ":", 2); len(arr) > 1 && (arr[0] == "SampleSet" || arr[0] == "StackLeniency") {
+					parseGeneral(arr, beatMap)
+				}
+			}
+		case "Difficulty":
+			if beatMap.LazerChart != nil {
+				if arr := tokenizeN(line, ":", 2); len(arr) > 1 && (arr[0] == "SliderMultiplier" || arr[0] == "SliderTickRate") {
+					parseDifficulty(arr, beatMap)
+				}
+			}
 		case "Events":
 			if arr := tokenize(line, ","); len(arr) > 1 && (arr[0] == "2" || arr[0] == "Break") {
 				beatMap.Pauses = append(beatMap.Pauses, NewPause(arr))
@@ -302,7 +314,7 @@ func ParseTimingPointsAndPauses(beatMap *BeatMap) {
 }
 
 func ParseObjects(beatMap *BeatMap, diffCalcOnly, parseColors bool) {
-	file, err := os.Open(filepath.Join(settings.General.GetSongsDir(), beatMap.Dir, beatMap.File))
+	file, err := os.Open(beatMap.ChartPath())
 	if err != nil {
 		panic(err)
 	}

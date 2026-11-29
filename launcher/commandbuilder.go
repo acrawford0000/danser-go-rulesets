@@ -82,6 +82,10 @@ func newBuilder() *builder {
 
 func (b *builder) setMap(bMap *beatmap.BeatMap) {
 	b.currentMap = bMap
+	b.taikoBeatmap = ""
+	if bMap.Mode == beatmap.ModeTaiko && bMap.LazerChart == nil && bMap.File != "" {
+		b.taikoBeatmap = bMap.ChartPath()
+	}
 
 	b.start = intParam{}
 
@@ -179,14 +183,20 @@ func (b *builder) getArguments() (args []string) {
 		args = append(args, "-replay", b.replayPath)
 
 		if b.currentReplay != nil && b.currentReplay.PlayMode == beatmap.ModeTaiko {
-			args = append(args, "-beatmap-file", b.taikoBeatmap)
+			if b.taikoBeatmap != "" {
+				args = append(args, "-beatmap-file", b.taikoBeatmap)
+			}
 		} else if !b.sourceDiff.Equals(b.diff) {
 			bt, _ := json.Marshal(b.diff.ExportMods2())
 
 			args = append(args, "-mods2", string(bt))
 		}
 	} else if currentMode == PlayTaiko {
-		args = append(args, "-play", "-beatmap-file", b.taikoBeatmap)
+		if b.currentMap != nil && b.currentMap.LazerChart != nil {
+			args = append(args, "-play", "-lazer-taiko", b.currentMap.MD5)
+		} else {
+			args = append(args, "-play", "-beatmap-file", b.taikoBeatmap)
+		}
 	} else {
 		args = append(args, "-md5", b.currentMap.MD5)
 

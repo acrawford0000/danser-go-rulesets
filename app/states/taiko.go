@@ -91,9 +91,12 @@ func NewTaikoPlayer(replay *taiko.Replay) (*TaikoPlayer, error) {
 	if settings.SPEED <= 0 || math.IsNaN(settings.SPEED) || math.IsInf(settings.SPEED, 0) {
 		return nil, fmt.Errorf("Taiko playback speed must be finite and positive")
 	}
-	media, err := files.NewFileMap(mapDir)
-	if err != nil {
-		return nil, fmt.Errorf("read Taiko beatmap folder: %w", err)
+	media := replay.Media
+	if media == nil {
+		media, err = files.NewFileMap(mapDir)
+		if err != nil {
+			return nil, fmt.Errorf("read Taiko beatmap folder: %w", err)
+		}
 	}
 	audioPath, err := media.GetFile(metadata.Audio)
 	if err != nil {

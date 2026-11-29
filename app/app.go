@@ -139,6 +139,7 @@ func run() {
 		flag.StringVar(replay, "r", "", replayDesc+shorthand)
 		flag.BoolVar(&inspectionOnly, "inspect-taiko", false, "Inspect a native Taiko replay and its beatmap without starting playback")
 		beatmapFile := flag.String("beatmap-file", "", "Open a native Taiko .osu file for -play or use it with a Taiko replay")
+		lazerTaiko := flag.String("lazer-taiko", "", "Play a native Taiko beatmap from the osu!lazer library by MD5")
 
 		skin := flag.String("skin", "", "Select a skin folder or .osk archive temporarily")
 
@@ -225,14 +226,7 @@ func run() {
 			}
 
 			if rp.PlayMode == beatmap.ModeTaiko {
-				songsDir := ""
-				if *beatmapFile == "" {
-					songsDir, err = inspectionSongsDir(*settingsVersion)
-					if err != nil {
-						panic(err)
-					}
-				}
-				taikoReplay, err = taiko.LoadReplayData(rp, *beatmapFile, songsDir)
+				taikoReplay, err = loadTaikoReplay(rp, *beatmapFile, *settingsVersion)
 				if err != nil {
 					panic(err)
 				}
@@ -268,7 +262,19 @@ func run() {
 			*knockout = true
 			settings.REPLAY = *replay
 		}
-		if *play && *beatmapFile != "" {
+		if *lazerTaiko != "" && (!*play || *beatmapFile != "" || *replay != "") {
+			panic("-lazer-taiko requires -play and cannot be combined with -replay or -beatmap-file")
+		}
+		if *lazerTaiko != "" {
+			lib, err := taikoLibrary(*settingsVersion)
+			if err != nil {
+				panic(err)
+			}
+			taikoReplay, err = taiko.LoadLazerLive(lib.Chart(*lazerTaiko))
+			if err != nil {
+				panic(err)
+			}
+		} else if *play && *beatmapFile != "" {
 			var loadErr error
 			taikoReplay, loadErr = taiko.LoadLive(*beatmapFile)
 			if loadErr != nil {

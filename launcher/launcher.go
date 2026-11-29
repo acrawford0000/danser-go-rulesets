@@ -32,6 +32,7 @@ import (
 	"github.com/wieku/danser-go/app/database"
 	"github.com/wieku/danser-go/app/graphics"
 	"github.com/wieku/danser-go/app/graphics/gui/drawables"
+	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/app/osuapi"
 	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
@@ -305,7 +306,7 @@ func (l *launcher) startContext() {
 		}
 	}
 
-	settings.General.OsuSongsDir = c.General.OsuSongsDir
+	applyLibrarySettings(c)
 
 	l.currentConfig = c
 
@@ -447,7 +448,7 @@ func (l *launcher) loadBeatmaps() {
 	} else {
 		bSplash := "Loading maps...\nThis may take a while...\n\n"
 
-		beatmaps := database.LoadBeatmaps(launcherConfig.SkipMapUpdate, func(stage database.ImportStage, processed, target int) {
+		beatmaps := database.LoadPlayableBeatmaps(launcherConfig.SkipMapUpdate, func(stage database.ImportStage, processed, target int) {
 			switch stage {
 			case database.Discovery:
 				l.splashText = bSplash + "Searching for .osu files...\n\n"
@@ -480,9 +481,7 @@ func (l *launcher) loadBeatmaps() {
 			}
 		})
 
-		for _, bMap := range beatmaps {
-			l.beatmaps = append(l.beatmaps, bMap)
-		}
+		l.beatmaps = beatmaps
 
 		//database.Close()
 	}
@@ -493,8 +492,6 @@ func (l *launcher) loadBeatmaps() {
 }
 
 func (l *launcher) loadLatestReplay() {
-	replaysDir := l.currentConfig.General.GetReplaysDir()
-
 	type lastModPath struct {
 		tStamp time.Time
 		name   string
@@ -502,18 +499,24 @@ func (l *launcher) loadLatestReplay() {
 
 	var list []*lastModPath
 
-	entries, err := os.ReadDir(replaysDir)
-	if err != nil {
-		return
+	data, _ := l.currentConfig.General.GetLazerDataDir()
+	for _, folder := range []string{l.currentConfig.General.GetReplaysDir(), lazerExportsDir(data)} {
+		if folder == "" {
+			continue
+		}
+		entries, _ := os.ReadDir(folder)
+		for _, d := range entries {
+			if !d.IsDir() && strings.EqualFold(filepath.Ext(d.Name()), ".osr") {
+				if info, err := d.Info(); err == nil {
+					list = append(list, &lastModPath{tStamp: info.ModTime(), name: filepath.Join(folder, d.Name())})
+				}
+			}
+		}
 	}
-
-	for _, d := range entries {
-		if !d.IsDir() && strings.HasSuffix(d.Name(), ".osr") {
-			if info, err1 := d.Info(); err1 == nil {
-				list = append(list, &lastModPath{
-					tStamp: info.ModTime(),
-					name:   d.Name(),
-				})
+	if lib, _ := l.currentConfig.General.LazerLibrary(); lib != nil {
+		for _, replay := range lib.Replays {
+			if replay.Path() != "" && lib.Chart(replay.MD5) != nil {
+				list = append(list, &lastModPath{tStamp: replay.Date, name: replay.Path()})
 			}
 		}
 	}
@@ -528,12 +531,19 @@ func (l *launcher) loadLatestReplay() {
 
 	// Load the newest that can be used
 	for _, lMP := range list {
-		r, err := l.loadReplay(filepath.Join(replaysDir, lMP.name))
+		r, err := l.readReplay(lMP.name)
 		if err == nil {
 			l.trySelectReplay(r)
 			break
 		}
 	}
+}
+
+func lazerExportsDir(data string) string {
+	if data != "" {
+		return filepath.Join(data, "exports")
+	}
+	return ""
 }
 
 func (l *launcher) Draw() {
@@ -722,9 +732,13 @@ func (l *launcher) drawMain() {
 					if m.isPlayMode() {
 						launcherConfig.CurrentPMode = Watch
 					}
-					if m != launcherConfig.CurrentMode && (m == PlayTaiko || l.bld.taikoBeatmap != "") {
+					if m != launcherConfig.CurrentMode && (m == PlayTaiko || l.bld.currentMap != nil && l.bld.currentMap.Mode == beatmap.ModeTaiko) {
 						l.bld.currentMap = nil
 						l.bld.taikoBeatmap = ""
+					}
+					if l.selectWindow != nil && m != launcherConfig.CurrentMode && (m == PlayTaiko || launcherConfig.CurrentMode == PlayTaiko) {
+						l.selectWindow.stopPreview()
+						l.selectWindow = nil
 					}
 
 					if m != Replay {
@@ -918,13 +932,21 @@ func (l *launcher) selectReplay() {
 	if imgui.ButtonV("Select replay", bSize) {
 		dir := l.currentConfig.General.GetReplaysDir()
 		if _, err := os.Lstat(dir); err != nil {
-			dir = env.DataDir()
+			data, _ := l.currentConfig.General.GetLazerDataDir()
+			dir = lazerExportsDir(data)
+			if _, err := os.Stat(dir); err != nil {
+				dir = env.DataDir()
+			}
 		}
 
 		p, err := dialog.File().Filter("osu! replay file (*.osr)", "osr").Title("Select replay file").SetStartDir(dir).Load()
 		if err == nil {
 			l.trySelectReplayFromPath(p)
 		}
+	}
+	imgui.SameLine()
+	if imgui.ButtonV("Lazer replays", bSize) {
+		l.selectLazerReplay()
 	}
 
 	imgui.PopFont()
@@ -1027,15 +1049,25 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 
 func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 	if replay.parsedReplay.PlayMode == beatmap.ModeTaiko {
-		result, err := taiko.LoadReplayData(replay.parsedReplay, "", l.currentConfig.General.GetSongsDir())
+		lib, libraryErr := l.currentConfig.General.LazerLibrary()
+		songs := ""
+		if l.currentConfig.General.HasStableSongs() {
+			songs = l.currentConfig.General.GetSongsDir()
+		}
+		result, err := taiko.LoadReplayFromLibrary(replay.parsedReplay, "", songs, lib)
 		if err != nil {
+			if libraryErr != nil {
+				log.Println(libraryErr)
+			}
 			showMessage(mError, "Couldn't find the Taiko replay's beatmap: %s", err)
 			return
 		}
 		launcherConfig.CurrentMode = Replay
-		l.bld.taikoBeatmap = result.BeatmapPath
 		l.bld.replayPath = replay.path
 		l.bld.setMap(result.Map.Metadata)
+		if result.Media == nil {
+			l.bld.taikoBeatmap = result.BeatmapPath
+		}
 		l.bld.setReplay(replay.parsedReplay)
 		replay.parsedReplay.ReplayData = nil
 		return
@@ -1110,10 +1142,13 @@ func (l *launcher) newKnockout() {
 }
 
 func (l *launcher) loadReplay(p string) (*knockoutReplay, error) {
-	if !strings.HasSuffix(p, ".osr") {
+	if !strings.EqualFold(filepath.Ext(p), ".osr") {
 		return nil, fmt.Errorf("it's not a replay file")
 	}
+	return l.readReplay(p)
+}
 
+func (l *launcher) readReplay(p string) (*knockoutReplay, error) {
 	rData, err := os.ReadFile(p)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %s", err)
@@ -1175,7 +1210,7 @@ func (l *launcher) showSelect() {
 
 	if imgui.ButtonV("Select map", bSize) {
 		if l.selectWindow == nil {
-			l.selectWindow = newSongSelectPopup(l.bld, l.beatmaps)
+			l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(0))
 		}
 
 		l.selectWindow.open()
@@ -1208,6 +1243,14 @@ func (l *launcher) showSelect() {
 func (l *launcher) selectTaikoBeatmap() {
 	imgui.PushFont(Font, 32)
 	if imgui.ButtonV("Select Taiko map", vec2((imgui.WindowWidth()-40)/3, imgui.TextLineHeight()*2)) {
+		if l.selectWindow == nil {
+			l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(beatmap.ModeTaiko))
+		}
+		l.selectWindow.open()
+		l.openPopup(l.selectWindow)
+	}
+	imgui.SameLine()
+	if imgui.Button("Open .osu") {
 		dir := l.currentConfig.General.GetSongsDir()
 		if l.bld.taikoBeatmap != "" {
 			dir = filepath.Dir(l.bld.taikoBeatmap)
@@ -1230,6 +1273,79 @@ func (l *launcher) selectTaikoBeatmap() {
 	}
 	imgui.TextUnformatted("Configure keys and offset under Input / Taiko.")
 	imgui.PopFont()
+}
+
+func (l *launcher) selectLazerReplay() {
+	lib, err := l.currentConfig.General.LazerLibrary()
+	if err != nil {
+		showMessage(mError, "Could not open the osu!lazer library: %s", err)
+		return
+	}
+	if lib == nil || len(lib.Replays) == 0 {
+		showMessage(mInfo, "No local osu!lazer replays were found.")
+		return
+	}
+	items := slices.Clone(lib.Replays)
+	slices.SortFunc(items, func(a, b lazer.Replay) int { return b.Date.Compare(a.Date) })
+	type replayOption struct{ path, label, key, search string }
+	options := make([]replayOption, 0, len(items))
+	seen := make(map[string]bool)
+	for _, item := range items {
+		if seen[item.File.Hash] || item.Path() == "" || lib.Chart(item.MD5) == nil {
+			continue
+		}
+		seen[item.File.Hash] = true
+		label := fmt.Sprintf("%s [%s] · %s · %s", item.Title, item.Difficulty, item.Mode, item.Date.Local().Format("2006-01-02 15:04"))
+		options = append(options, replayOption{item.Path(), label, item.File.Hash, strings.ToLower(label)})
+	}
+	if len(options) == 0 {
+		showMessage(mInfo, "No local osu!lazer replays have a matching supported chart.")
+		return
+	}
+	var query string
+	popup := newPopupF("osu!lazer replays", popBig, func() {
+		imgui.SetNextItemWidth(-1)
+		searchBox("##lazer-replay-search", &query)
+		needle := strings.ToLower(strings.TrimSpace(query))
+		imgui.BeginChildStr("##lazer-replays")
+		shown := 0
+		for _, item := range options {
+			if !strings.Contains(item.search, needle) {
+				continue
+			}
+			if imgui.SelectableBoolV(item.label+"##"+item.key, false, 0, vzero()) {
+				if replay, err := l.readReplay(item.path); err != nil {
+					showMessage(mError, "%s", err)
+				} else {
+					l.trySelectReplay(replay)
+					imgui.CloseCurrentPopup()
+				}
+			}
+			shown++
+			if shown == 200 {
+				break
+			}
+		}
+		imgui.EndChild()
+	})
+	l.openPopup(popup)
+}
+
+func (l *launcher) mapsForMode(mode int64) []*beatmap.BeatMap {
+	var maps []*beatmap.BeatMap
+	for _, b := range l.beatmaps {
+		if b.Mode == mode {
+			maps = append(maps, b)
+		}
+	}
+	return maps
+}
+
+func applyLibrarySettings(config *settings.Config) {
+	settings.General.OsuSongsDir = config.General.OsuSongsDir
+	settings.General.OsuSkinsDir = config.General.OsuSkinsDir
+	settings.General.LazerDataDir = config.General.LazerDataDir
+	settings.General.LazerInstallDir = config.General.LazerInstallDir
 }
 
 func (l *launcher) drawLowerPanel() {
@@ -1628,8 +1744,9 @@ func (l *launcher) openCurrentSettingsEditor() {
 		settings.SaveCredentials(false)
 		l.currentConfig.Save("", false)
 
-		if !compareDirs(l.currentConfig.General.OsuSongsDir, settings.General.OsuSongsDir) {
-			showMessage(mInfo, "This config has different osu! Songs directory.\nRestart the launcher to see updated maps")
+		if !compareDirs(l.currentConfig.General.OsuSongsDir, settings.General.OsuSongsDir) || l.currentConfig.General.LazerDataDir != settings.General.LazerDataDir {
+			applyLibrarySettings(l.currentConfig)
+			l.reloadMaps(nil)
 		}
 	}
 
@@ -1744,12 +1861,14 @@ func (l *launcher) setConfig(s string) {
 	if err != nil {
 		showMessage(mError, "Failed to read \"%s\" profile. Error: %s", s, err)
 	} else {
-		if !compareDirs(eConfig.General.OsuSongsDir, settings.General.OsuSongsDir) {
-			showMessage(mInfo, "This config has different osu! Songs directory.\nRestart the launcher to see updated maps")
-		}
+		reload := !compareDirs(eConfig.General.OsuSongsDir, settings.General.OsuSongsDir) || eConfig.General.LazerDataDir != settings.General.LazerDataDir
 
 		l.bld.config = s
 		l.currentConfig = eConfig
+		applyLibrarySettings(eConfig)
+		if reload {
+			l.reloadMaps(nil)
+		}
 
 		*launcherConfig.Profile = l.bld.config
 		saveLauncherConfig()
@@ -1979,7 +2098,7 @@ func (l *launcher) loadOSZs(names []string) {
 	if reload {
 		l.reloadMaps(func() {
 			if l.selectWindow == nil {
-				l.selectWindow = newSongSelectPopup(l.bld, l.beatmaps)
+				l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(0))
 			}
 
 			if l.bld.knockoutReplays == nil && l.bld.currentReplay == nil {
@@ -1994,6 +2113,7 @@ func (l *launcher) loadOSZs(names []string) {
 func (l *launcher) reloadMaps(after func()) {
 	goroutines.RunOS(func() {
 		l.mapsLoaded = false
+		lazer.Forget()
 		l.loadBeatmaps()
 
 		// Add to main thread scheduler to avoid race conditions
@@ -2008,7 +2128,11 @@ func (l *launcher) reloadMaps(after func()) {
 			}
 
 			if l.selectWindow != nil {
-				l.selectWindow.setBeatmaps(l.beatmaps)
+				mode := int64(0)
+				if launcherConfig.CurrentMode == PlayTaiko {
+					mode = beatmap.ModeTaiko
+				}
+				l.selectWindow.setBeatmaps(l.mapsForMode(mode))
 			}
 
 			if after != nil {
@@ -2019,6 +2143,9 @@ func (l *launcher) reloadMaps(after func()) {
 }
 
 func (l *launcher) setupWatcher() {
+	if !settings.General.HasStableSongs() {
+		return
+	}
 	setupWatcher(settings.General.GetSongsDir(), func(event fsnotify.Event) {
 		delay := 3000.0                   //Wait for the last map to load on osu side
 		if launcherConfig.AutoRefreshDB { // Wait a bit longer if we're about to refresh the DB automatically
