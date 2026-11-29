@@ -24,11 +24,12 @@ type CharEvent struct {
 }
 
 type KeyEvent struct {
-	Key      sdl.Keycode
-	Scancode sdl.Scancode
-	Mod      sdl.Keymod
-	Name     string
-	Action   Action
+	Key       sdl.Keycode
+	Scancode  sdl.Scancode
+	Mod       sdl.Keymod
+	Name      string
+	Action    Action
+	Timestamp uint64
 }
 
 type ScrollEvent struct {
@@ -90,11 +91,12 @@ func HandleEvents() {
 			kMutex.Unlock()
 
 			callListeners(KeyEvent{
-				Key:      kEvent.Key,
-				Scancode: kEvent.Scancode,
-				Mod:      kEvent.Mod,
-				Name:     kn,
-				Action:   action,
+				Key:       kEvent.Key,
+				Scancode:  kEvent.Scancode,
+				Mod:       kEvent.Mod,
+				Name:      kn,
+				Action:    action,
+				Timestamp: kEvent.Timestamp,
 			})
 		case sdl.EVENT_TEXT_INPUT:
 			callListeners(CharEvent{

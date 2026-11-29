@@ -58,7 +58,8 @@ func (font *Font) drawInternal(renderer *batch.QuadBatch, x, y, width, size, rot
 
 	scale := size / font.initialSize
 
-	scBase := scale * renderer.GetScale().Y * renderer.GetSubScale().Y
+	scX := scale * renderer.GetScale().X * renderer.GetSubScale().X
+	scY := scale * renderer.GetScale().Y * renderer.GetSubScale().Y
 
 	scl := vector.NewVec2d(scale, scale)
 
@@ -67,17 +68,18 @@ func (font *Font) drawInternal(renderer *batch.QuadBatch, x, y, width, size, rot
 	cos := math.Cos(rotation)
 	sin := math.Sin(rotation)
 
-	for i, c := range text {
+	var previous rune
+	for _, c := range text {
 		char := font.glyphs[c]
 		if char == nil {
 			continue
 		}
 
-		if i > 0 && font.kernTable != nil && !(monospaced && (unicode.IsDigit(c) || unicode.IsDigit(rune(text[i-1])))) {
-			advance += font.kernTable[rune(text[i-1])][c]
+		if previous != 0 && font.kernTable != nil && !(monospaced && (unicode.IsDigit(c) || unicode.IsDigit(previous))) {
+			advance += font.kernTable[previous][c]
 		}
 
-		if i > 0 {
+		if previous != 0 {
 			advance -= font.Overlap
 		}
 
@@ -87,8 +89,8 @@ func (font *Font) drawInternal(renderer *batch.QuadBatch, x, y, width, size, rot
 			bearX = (font.biggest - float64(char.region.Width)) / 2
 		}
 
-		pX := (advance + bearX) * scBase
-		pY := char.offsetY * scBase
+		pX := (advance + bearX) * scX
+		pY := char.offsetY * scY
 
 		pos := vector.NewVec2d(pX*cos-pY*sin+x, pX*sin+pY*cos+y)
 
@@ -99,6 +101,7 @@ func (font *Font) drawInternal(renderer *batch.QuadBatch, x, y, width, size, rot
 		} else {
 			advance += char.advance
 		}
+		previous = c
 	}
 }
 
@@ -115,17 +118,18 @@ func (font *Font) getWidthInternal(size float64, text string, monospaced bool) f
 
 	scale := size / font.initialSize
 
-	for i, c := range text {
+	var previous rune
+	for _, c := range text {
 		char := font.glyphs[c]
 		if char == nil {
 			continue
 		}
 
-		if i > 0 && font.kernTable != nil && !(monospaced && (unicode.IsDigit(c) || unicode.IsDigit(rune(text[i-1])))) {
-			advance += font.kernTable[rune(text[i-1])][c]
+		if previous != 0 && font.kernTable != nil && !(monospaced && (unicode.IsDigit(c) || unicode.IsDigit(previous))) {
+			advance += font.kernTable[previous][c]
 		}
 
-		if i > 0 {
+		if previous != 0 {
 			advance -= font.Overlap
 		}
 
@@ -134,6 +138,7 @@ func (font *Font) getWidthInternal(size float64, text string, monospaced bool) f
 		} else {
 			advance += char.advance
 		}
+		previous = c
 	}
 
 	return advance * scale

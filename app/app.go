@@ -26,6 +26,7 @@ import (
 	"github.com/wieku/danser-go/app/database"
 	"github.com/wieku/danser-go/app/discord"
 	"github.com/wieku/danser-go/app/ffmpeg"
+	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/states"
 	"github.com/wieku/danser-go/app/utils"
@@ -87,6 +88,8 @@ func run() {
 		}
 	}()
 
+	var inspectionOnly bool
+	var inspectionErr error
 	goroutines.CallMain(func() {
 		id := flag.Int64("id", -1, "Specify the beatmap id. Overrides other beatmap search flags")
 
@@ -134,8 +137,10 @@ func run() {
 
 		replay := flag.String("replay", "", replayDesc)
 		flag.StringVar(replay, "r", "", replayDesc+shorthand)
+		flag.BoolVar(&inspectionOnly, "inspect-taiko", false, "Inspect a native Taiko replay and its beatmap without starting playback")
+		beatmapFile := flag.String("beatmap-file", "", "Open a native Taiko .osu file for -play or use it with a Taiko replay")
 
-		skin := flag.String("skin", "", "Replace Skin.CurrentSkin setting temporarily")
+		skin := flag.String("skin", "", "Select a skin folder or .osk archive temporarily")
 
 		noDbCheck := flag.Bool("nodbcheck", false, "Don't validate the database and only import new beatmap sets if there are any. Useful for slow drives.")
 		noUpdCheck := flag.Bool("noupdatecheck", strings.HasPrefix(env.LibDir(), "/usr/lib/"), "Don't check for updates. Speeds up startup if older version of danser is needed for various reasons. Has no effect if danser is running as a linux package")
@@ -152,6 +157,14 @@ func run() {
 		sPatch := flag.String("sPatch", "", "Patches the currently loaded settings")
 
 		flag.Parse()
+		if inspectionOnly {
+			if *record || *out != "" || !math.IsNaN(*ss) || *play || *knockout || *knockout2 != "" {
+				inspectionErr = fmt.Errorf("-inspect-taiko only reads replay and beatmap data. Playback and render flags are unavailable")
+			} else {
+				inspectionErr = printTaikoInspection(*replay, *beatmapFile, *settingsVersion)
+			}
+			return
+		}
 
 		if *mods != "" && *mods2 != "" {
 			panic("You can't specify classic and lazer mods at the same time")
@@ -198,6 +211,7 @@ func run() {
 
 		modsParsed := difficulty2.ParseMods(*mods)
 		var modsNew []rplpa.ModInfo = nil
+		var taikoReplay *taiko.Replay
 
 		if *replay != "" {
 			bytes, err := ioutil.ReadFile(*replay)
@@ -210,7 +224,20 @@ func run() {
 				panic(err)
 			}
 
-			if rp.PlayMode != 0 {
+			if rp.PlayMode == beatmap.ModeTaiko {
+				songsDir := ""
+				if *beatmapFile == "" {
+					songsDir, err = inspectionSongsDir(*settingsVersion)
+					if err != nil {
+						panic(err)
+					}
+				}
+				taikoReplay, err = taiko.LoadReplayData(rp, *beatmapFile, songsDir)
+				if err != nil {
+					panic(err)
+				}
+			}
+			if rp.PlayMode != 0 && taikoReplay == nil {
 				panic("Modes other than osu!standard are not supported")
 			}
 
@@ -241,6 +268,19 @@ func run() {
 			*knockout = true
 			settings.REPLAY = *replay
 		}
+		if *play && *beatmapFile != "" {
+			var loadErr error
+			taikoReplay, loadErr = taiko.LoadLive(*beatmapFile)
+			if loadErr != nil {
+				panic(loadErr)
+			}
+		}
+		if *beatmapFile != "" && taikoReplay == nil {
+			panic("-beatmap-file requires -play or a Taiko replay")
+		}
+		if taikoReplay != nil && (*mods != "" || *mods2 != "") {
+			panic("Taiko currently supports No Mod")
+		}
 
 		if *mods2 != "" {
 			var mods2I []rplpa.ModInfo
@@ -264,7 +304,7 @@ func run() {
 
 		closeAfterSettingsLoad := false
 
-		if (*md5+*artist+*title+*difficulty+*creator) == "" && *id < 0 {
+		if taikoReplay == nil && (*md5+*artist+*title+*difficulty+*creator) == "" && *id < 0 {
 			log.Println("No beatmap specified, closing...")
 			closeAfterSettingsLoad = true
 		}
@@ -303,7 +343,9 @@ func run() {
 		player = nil
 		var beatMap *beatmap.BeatMap = nil
 
-		if !closeAfterSettingsLoad {
+		if taikoReplay != nil {
+			beatMap = taikoReplay.Map.Metadata
+		} else if !closeAfterSettingsLoad {
 			err := database.Init()
 			if err != nil {
 				log.Println("Failed to initialize database:", err)
@@ -494,6 +536,18 @@ func run() {
 		lastVSync = true
 
 		bass.Init(settings.RECORD)
+		if taikoReplay != nil {
+			player, err = states.NewTaikoPlayer(taikoReplay)
+			if err != nil {
+				panic(err)
+			}
+			if !settings.RECORD {
+				gcontext.Restore()
+				gcontext.Focus()
+			}
+			limiter = frame.NewLimiter(int(settings.Graphics.FPSCap))
+			return
+		}
 		audio.LoadSamples()
 
 		if settings.PLAY || !settings.KNOCKOUT || allowDA {
@@ -590,6 +644,13 @@ func run() {
 		limiter = frame.NewLimiter(int(settings.Graphics.FPSCap))
 	})
 
+	if inspectionOnly {
+		if inspectionErr != nil {
+			platform.EnableQuickEdit()
+			log.Fatalf("Taiko inspection failed: %v", inspectionErr)
+		}
+		return
+	}
 	if recordMode {
 		mainLoopRecord()
 	} else if screenshotMode {
@@ -607,6 +668,7 @@ func mainLoopRecord() {
 
 	if settings.Recording.MotionBlur.Enabled {
 		fps *= float64(settings.Recording.MotionBlur.OversampleMultiplier)
+		log.Printf("Motion blur: %.0f fps sampling, %d-frame blend, %d fps output", fps, settings.Recording.MotionBlur.BlendFrames, settings.Recording.FPS)
 	}
 
 	w, h := int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight())
@@ -627,7 +689,7 @@ func mainLoopRecord() {
 	deltaSumF := fpsDelta
 	deltaSumA := 0.0
 
-	p, _ := player.(*states.Player)
+	p := player.(states.RecordingState)
 
 	lastCount := int64(0)
 	lastRealTime := qpc.GetMilliTimeF()
@@ -664,12 +726,12 @@ func mainLoopRecord() {
 				count++
 
 				timeOffset := p.GetTimeOffset()
-				progress = int(math.Round(timeOffset / p.RunningTime * 100))
+				progress = int(math.Round(timeOffset / p.GetRunningTime() * 100))
 
 				if (preciseProgress || progress%5 == 0) && lastProgress != progress {
 					speed := float64(count-lastCount) * (1000 / fps) / (qpc.GetMilliTimeF() - lastRealTime)
 
-					eta := int((p.RunningTime - timeOffset) / 1000 / speed)
+					eta := int((p.GetRunningTime() - timeOffset) / 1000 / speed)
 
 					etaText := util.FormatSeconds(eta)
 
@@ -704,7 +766,7 @@ func mainLoopSS() {
 		fbo = buffer.NewFrameMultisampleScreen(w, h, false, 0)
 	})
 
-	p, _ := player.(*states.Player)
+	p := player.(states.RecordingState)
 
 	for !p.Update(1) {
 		if p.GetTime() >= screenshotTime*1000 {
@@ -727,8 +789,20 @@ func mainLoopSS() {
 }
 
 func mainLoopNormal() {
+	preview, _ := player.(*states.TaikoPlayer)
+	if preview != nil {
+		defer preview.Dispose()
+	}
+	lastFrameTime := qpc.GetMilliTimeF()
+	taikoPlayer, _ := player.(*states.TaikoPlayer)
+	if taikoPlayer != nil {
+		defer taikoPlayer.Dispose()
+	}
 	goroutines.CallMain(func() {
 		gcontext.RegisterListener(func(event gcontext.KeyEvent) {
+			if taikoPlayer != nil && taikoPlayer.HandleKey(event) {
+				return
+			}
 			if event.Action == gcontext.Press {
 				switch event.Name {
 				case "F11":
@@ -777,6 +851,15 @@ func mainLoopNormal() {
 
 		profiler.EndGroup()
 
+		if preview != nil || taikoPlayer != nil {
+			now := qpc.GetMilliTimeF()
+			if taikoPlayer != nil {
+				taikoPlayer.Update(now - lastFrameTime)
+			} else {
+				preview.Update(now - lastFrameTime)
+			}
+			lastFrameTime = now
+		}
 		pushFrame()
 
 		if scheduleScreenshot {

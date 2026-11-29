@@ -31,6 +31,7 @@ type skin struct {
 	FallbackSkin      string `combo:"true" comboSrc:"SkinOptions" search:"true" liveedit:"false"`
 	UseColorsFromSkin bool
 	UseBeatmapColors  bool
+	TaikoSampleDir    string `path:"Select the default Taiko sample folder" label:"Taiko sample folder" liveedit:"false"`
 
 	Cursor *skinCursor
 }
@@ -47,7 +48,7 @@ func (d *defaultsFactory) SkinOptions() []string {
 		fs, err := ioutil.ReadDir(skinPath)
 		if err == nil {
 			for _, f := range fs {
-				if f.IsDir() {
+				if f.IsDir() || strings.EqualFold(filepath.Ext(f.Name()), ".osk") {
 					skinCache = append(skinCache, filepath.Base(f.Name()))
 				}
 			}

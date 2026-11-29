@@ -51,7 +51,12 @@ const (
 )
 
 type ScoreOverlay struct {
-	lastTime float64
+	lastTime            float64
+	lazerLayout         standardSkinLayout
+	lazerJudgements     [50]osu.HitResult
+	lazerJudgementCount int
+	lazerClicks         [128]float64
+	lazerClickCount     int
 
 	scoreGlider    *animation.TargetGlider
 	accuracyGlider *animation.TargetGlider
@@ -197,6 +202,17 @@ func NewScoreOverlay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor) *ScoreOve
 
 	overlay.ScaledHeight = 768
 	overlay.ScaledWidth = settings.Graphics.GetAspectRatio() * overlay.ScaledHeight
+	overlay.lazerLayout = loadStandardSkinLayout()
+	if len(overlay.lazerLayout.hud) > 0 {
+		overlay.lazerLayout.rankedStatus = skin.LazerBeatmapStatus(ruleset.GetBeatMap().MD5)
+		overlay.lazerLayout.perfectPP = ruleset.GetPerfectPP(cursor).Total
+		if len(overlay.lazerLayout.components["ArgonSongProgress"])+len(overlay.lazerLayout.components["DefaultSongProgress"]) > 0 {
+			objects := ruleset.GetBeatMap().HitObjects
+			overlay.lazerLayout.density = skin.HUDObjectDensity(len(objects), func(i int) (float64, float64) {
+				return objects[i].GetStartTime(), objects[i].GetEndTime()
+			})
+		}
+	}
 
 	overlay.initUnderlay()
 
@@ -409,6 +425,9 @@ func (overlay *ScoreOverlay) hitReceived(c *graphics.Cursor, judgementResult osu
 		timeDiff := float64(judgementResult.Time) - object.GetStartTime()
 
 		overlay.hitErrorMeter.Add(float64(judgementResult.Time), timeDiff, judgementResult.HitResult == osu.PositionalMiss)
+		if overlay.lazerLayout.nativeTiming && judgementResult.HitResult != osu.PositionalMiss {
+			overlay.lazerLayout.timing.Add(float64(judgementResult.Time), timeDiff)
+		}
 
 		var startPos *vector.Vector2f
 		if judgementResult.Number > 0 {
@@ -423,6 +442,10 @@ func (overlay *ScoreOverlay) hitReceived(c *graphics.Cursor, judgementResult osu
 
 	if judgementResult.HitResult == osu.PositionalMiss {
 		return
+	}
+	if result := judgementResult.HitResult & (osu.BaseHits | osu.Miss); result != 0 {
+		overlay.lazerJudgements[overlay.lazerJudgementCount%len(overlay.lazerJudgements)] = result
+		overlay.lazerJudgementCount++
 	}
 
 	if judgementResult.ComboResult == osu.Increase {
@@ -493,6 +516,8 @@ func (overlay *ScoreOverlay) processKey(info *keyInfo, action osu.ButtonAction) 
 	time := overlay.normalTime
 
 	if (action)&(osu.Clicked) > 0 {
+		overlay.lazerClicks[overlay.lazerClickCount%len(overlay.lazerClicks)] = overlay.audioTime
+		overlay.lazerClickCount++
 		info.sprite.ClearTransformationsOfType(animation.Scale)
 		info.sprite.AddTransform(animation.NewSingleTransform(animation.Scale, easing.OutQuad, time, time+100, 1.0, 0.8))
 		info.sprite.AddTransform(animation.NewColorTransform(animation.Color3, easing.OutQuad, time, time+100, info.baseColor, info.pressedColor))
@@ -533,6 +558,13 @@ func (overlay *ScoreOverlay) Update(time float64) {
 	overlay.normalTime += delta
 
 	overlay.audioTime = time
+	if overlay.lazerLayout.rankShown {
+		rank := overlay.ruleset.GetScore(overlay.cursor).Grade.String()
+		if overlay.failed {
+			rank = "F"
+		}
+		overlay.lazerLayout.rank.Update(time, rank, time >= overlay.beatmapEnd, overlay.lazerLayout.assets, overlay.lazerLayout.rankAudible)
+	}
 
 	if !overlay.notFirst && time > -settings.Playfield.LeadInHold*1000 {
 		overlay.notFirst = true
@@ -683,6 +715,7 @@ func (overlay *ScoreOverlay) DrawBackground(batch *batch.QuadBatch, c []color2.C
 }
 
 func (overlay *ScoreOverlay) DrawBeforeObjects(batch *batch.QuadBatch, c []color2.Color, alpha float64) {
+	overlay.drawPlayfieldSkin(batch, alpha)
 	overlay.results.DrawBottom(batch, c, alpha)
 }
 
@@ -702,7 +735,7 @@ func (overlay *ScoreOverlay) DrawNormal(batch *batch.QuadBatch, _ []color2.Color
 	prev := batch.Projection
 	batch.SetCamera(overlay.camera.GetProjectionView())
 
-	overlay.hitErrorMeter.Draw(batch, alpha)
+	overlay.drawTimingSkin(batch, alpha)
 	overlay.aimErrorMeter.Draw(batch, alpha)
 
 	batch.SetScale(1, 1)
@@ -725,13 +758,25 @@ func (overlay *ScoreOverlay) DrawHUD(batch *batch.QuadBatch, _ []color2.Color, a
 		overlay.underlay.Draw(0, batch)
 	}
 
-	overlay.entry.Draw(batch, alpha)
+	if _, replaced := overlay.skinComponent("DrawableGameplayLeaderboard"); !replaced {
+		overlay.entry.Draw(batch, alpha)
+	}
 
 	overlay.passContainer.Draw(overlay.audioTime, batch)
 
 	overlay.drawScore(batch, alpha)
-	overlay.comboCounter.Draw(batch, alpha)
-	overlay.hpBar.Draw(batch, alpha)
+	if _, placed := overlay.skinComponent("LegacyDefaultComboCounter"); placed {
+		from, size := overlay.comboCounter.LayoutBounds()
+		overlay.drawSkinWidget(batch, "LegacyDefaultComboCounter", from, size, 1.28, 0, func() { overlay.comboCounter.Draw(batch, alpha) })
+	} else if _, argon := overlay.skinComponent("ArgonComboCounter"); !argon {
+		overlay.comboCounter.Draw(batch, alpha)
+	}
+	if _, placed := overlay.skinComponent("LegacyHealthDisplay"); placed {
+		config := settings.Gameplay.HpBar
+		overlay.drawSkinWidget(batch, "LegacyHealthDisplay", vector.NewVec2d(config.XOffset, config.YOffset), overlay.hpBar.LayoutSize(), 1, 0, func() { overlay.hpBar.Draw(batch, alpha) })
+	} else if _, argon := overlay.skinComponent("ArgonHealthDisplay"); !argon {
+		overlay.hpBar.Draw(batch, alpha)
+	}
 
 	if settings.Gameplay.Underlay.AboveHpBar {
 		batch.ResetTransform()
@@ -739,12 +784,19 @@ func (overlay *ScoreOverlay) DrawHUD(batch *batch.QuadBatch, _ []color2.Color, a
 		overlay.underlay.Draw(0, batch)
 	}
 
-	overlay.drawKeys(batch, alpha)
+	if _, placed := overlay.skinComponent("LegacyKeyCounterDisplay"); placed {
+		config := settings.Gameplay.KeyOverlay
+		size := vector.NewVec2d(48*config.Scale, (47.2*float64(len(overlay.keyInfos))+8)*config.Scale)
+		from := vector.NewVec2d(overlay.ScaledWidth-size.X+config.XOffset, overlay.ScaledHeight/2-64+config.YOffset)
+		overlay.drawSkinWidget(batch, "LegacyKeyCounterDisplay", from, size, 1, 0, func() { overlay.drawKeys(batch, alpha) })
+	} else if _, argon := overlay.skinComponent("ArgonKeyCounterDisplay"); !argon {
+		overlay.drawKeys(batch, alpha)
+	}
 
 	batch.ResetTransform()
 	batch.SetColor(1, 1, 1, alpha*settings.Gameplay.Mods.Opacity)
 
-	if settings.Gameplay.Mods.Show {
+	if _, placed := overlay.skinComponent("SkinnableModDisplay"); settings.Gameplay.Mods.Show && !placed {
 		batch.SetTranslation(vector.NewVec2d(settings.Gameplay.Mods.XOffset, settings.Gameplay.Mods.YOffset))
 		overlay.mods.Draw(overlay.lastTime, batch)
 		batch.ResetTransform()
@@ -756,9 +808,15 @@ func (overlay *ScoreOverlay) DrawHUD(batch *batch.QuadBatch, _ []color2.Color, a
 		overlay.arrows.Draw(overlay.audioTime, batch)
 	}
 
-	overlay.ppDisplay.Draw(batch, alpha)
+	if !overlay.hasLazerPPWidget() {
+		overlay.ppDisplay.Draw(batch, alpha)
+	}
 	overlay.strainGraph.Draw(batch, alpha)
-	overlay.hitCounts.Draw(batch, alpha)
+	if c, placed := overlay.skinComponent("JudgementCounterDisplay"); placed {
+		overlay.drawSkinWidget(batch, "JudgementCounterDisplay", vector.NewVec2d(0, 0), vector.NewVec2d(140, 108), 1, 0, func() { overlay.hitCounts.DrawSkinCounts(batch, alpha, c.ShowJudgementLabels()) })
+	} else if _, argon := overlay.skinComponent("ArgonJudgementCounterDisplay"); !argon {
+		overlay.hitCounts.Draw(batch, alpha)
+	}
 
 	if overlay.cursor.ModifiedMods {
 		batch.ResetTransform()
@@ -780,6 +838,7 @@ func (overlay *ScoreOverlay) DrawHUD(batch *batch.QuadBatch, _ []color2.Color, a
 	}
 
 	overlay.customStats.Draw(batch, alpha, overlay.ScaledWidth, overlay.ScaledHeight)
+	overlay.drawHudSkin(batch, alpha)
 
 	batch.SetCamera(prev)
 }
@@ -811,25 +870,31 @@ func (overlay *ScoreOverlay) drawScore(batch *batch.QuadBatch, alpha float64) {
 	batch.Flush()
 
 	overlay.shapeRenderer.SetCamera(overlay.camera.GetProjectionView())
+	_, hasSkinPie := overlay.skinComponent("LegacySongProgress")
+	_, hasArgonProgress := overlay.skinComponent("ArgonSongProgress")
+	hasSkinPie = hasSkinPie || hasArgonProgress
 
-	if settings.Gameplay.Score.ProgressBar == "Pie" {
-		if progress < 0.0 {
-			overlay.shapeRenderer.SetColor(0.4, 0.8, 0.4, 0.6*scoreAlpha)
-		} else {
-			overlay.shapeRenderer.SetColor(1, 1, 1, 0.6*scoreAlpha)
-		}
+	if !hasSkinPie && settings.Gameplay.Score.ProgressBar == "Pie" {
+		overlay.drawSkinWidget(batch, "LegacySongProgress", vector.NewVec2d(accOffset+xOff-16*scoreScale, accYPos+accSize/2+yOff-16*scoreScale), vector.NewVec2d(32, 32).Scl(scoreScale), 1, 0, func() {
+			overlay.shapeRenderer.SetCamera(batch.Projection)
+			if progress < 0.0 {
+				overlay.shapeRenderer.SetColor(0.4, 0.8, 0.4, 0.6*scoreAlpha)
+			} else {
+				overlay.shapeRenderer.SetColor(1, 1, 1, 0.6*scoreAlpha)
+			}
 
-		overlay.shapeRenderer.Begin()
-		overlay.shapeRenderer.DrawCircleProgressS(vector.NewVec2f(float32(accOffset+xOff), float32(accYPos+accSize/2+yOff)), 16*float32(settings.Gameplay.Score.Scale), 40, float32(progress))
-		overlay.shapeRenderer.End()
+			overlay.shapeRenderer.Begin()
+			overlay.shapeRenderer.DrawCircleProgressS(vector.NewVec2f(float32(accOffset+xOff), float32(accYPos+accSize/2+yOff)), 16*float32(settings.Gameplay.Score.Scale), 40, float32(progress))
+			overlay.shapeRenderer.End()
 
-		batch.SetColor(1, 1, 1, scoreAlpha)
-		batch.SetScale(scoreScale, scoreScale)
-		batch.SetTranslation(vector.NewVec2d(accOffset+xOff, accYPos+accSize/2+yOff))
-		batch.DrawTexture(*overlay.circularMetre)
+			batch.SetColor(1, 1, 1, scoreAlpha)
+			batch.SetScale(scoreScale, scoreScale)
+			batch.SetTranslation(vector.NewVec2d(accOffset+xOff, accYPos+accSize/2+yOff))
+			batch.DrawTexture(*overlay.circularMetre)
+		})
 
 		accOffset -= 44.8 * scoreScale
-	} else if progress > 0.0 {
+	} else if !hasSkinPie && progress > 0.0 {
 		thickness := barThickness * scoreScale
 
 		var positionX, positionY, bWidth float64
@@ -851,14 +916,17 @@ func (overlay *ScoreOverlay) drawScore(batch *batch.QuadBatch, alpha float64) {
 		}
 
 		positionY += thickness / 2
+		overlay.drawSkinWidget(batch, "LegacySongProgress", vector.NewVec2d(positionX, positionY-thickness/2), vector.NewVec2d(bWidth, thickness), 1, 0, func() {
+			overlay.shapeRenderer.SetCamera(batch.Projection)
 
-		overlay.shapeRenderer.SetColor(1, 1, 0.5, 0.5*scoreAlpha)
+			overlay.shapeRenderer.SetColor(1, 1, 0.5, 0.5*scoreAlpha)
 
-		overlay.shapeRenderer.Begin()
-		overlay.shapeRenderer.SetAdditive(true)
-		overlay.shapeRenderer.DrawLine(float32(positionX), float32(positionY), float32(positionX+progress*bWidth), float32(positionY), float32(thickness))
-		overlay.shapeRenderer.SetAdditive(false)
-		overlay.shapeRenderer.End()
+			overlay.shapeRenderer.Begin()
+			overlay.shapeRenderer.SetAdditive(true)
+			overlay.shapeRenderer.DrawLine(float32(positionX), float32(positionY), float32(positionX+progress*bWidth), float32(positionY), float32(thickness))
+			overlay.shapeRenderer.SetAdditive(false)
+			overlay.shapeRenderer.End()
+		})
 	}
 
 	batch.ResetTransform()
@@ -872,15 +940,32 @@ func (overlay *ScoreOverlay) drawScore(batch *batch.QuadBatch, alpha float64) {
 	}
 
 	scoreText := fmt.Sprintf(scoreFormat, int64(math.Round(overlay.scoreGlider.GetValue())))
-	overlay.scoreFont.DrawOrigin(batch, overlay.ScaledWidth+rightOffset+scoreOverlap+xOff, yOff, vector.TopRight, scoreSize, true, scoreText)
+	scoreRight := overlay.ScaledWidth + rightOffset + scoreOverlap + xOff
+	scoreWidth := overlay.scoreFont.GetWidthMonospaced(scoreSize, scoreText)
+	_, legacyScore := overlay.skinComponent("LegacyScoreCounter")
+	if _, argon := overlay.skinComponent("ArgonScoreCounter"); !argon || legacyScore {
+		overlay.drawSkinWidget(batch, "LegacyScoreCounter", vector.NewVec2d(scoreRight-scoreWidth, yOff), vector.NewVec2d(scoreWidth, scoreSize), 0.96, 0, func() {
+			overlay.scoreFont.DrawOrigin(batch, scoreRight, yOff, vector.TopRight, scoreSize, true, scoreText)
+		})
+	}
 
 	accText := fmt.Sprintf("%5.2f%%", overlay.accuracyGlider.GetValue())
-	overlay.scoreFont.DrawOrigin(batch, overlay.ScaledWidth+rightOffset+accOverlap+xOff, accYPos+yOff, vector.TopRight, accSize, true, accText)
+	accRight := overlay.ScaledWidth + rightOffset + accOverlap + xOff
+	accWidth := overlay.scoreFont.GetWidthMonospaced(accSize, accText)
+	_, legacyAcc := overlay.skinComponent("LegacyAccuracyCounter")
+	if _, argon := overlay.skinComponent("ArgonAccuracyCounter"); !argon || legacyAcc {
+		overlay.drawSkinWidget(batch, "LegacyAccuracyCounter", vector.NewVec2d(accRight-accWidth, accYPos+yOff), vector.NewVec2d(accWidth, accSize), 0.576, 0, func() {
+			overlay.scoreFont.DrawOrigin(batch, accRight, accYPos+yOff, vector.TopRight, accSize, true, accText)
+		})
+	}
 
 	batch.ResetTransform()
 	batch.SetTranslation(vector.NewVec2d(accOffset+xOff, accYPos+accSize/2+yOff))
 	batch.SetScale(scoreScale*0.8, scoreScale*0.8)
 
+	if overlay.lazerLayout.rankShown {
+		return
+	}
 	if !settings.Gameplay.Score.ShowGradeAlways {
 		overlay.rankBack.Draw(overlay.audioTime, batch)
 		overlay.rankFront.Draw(overlay.audioTime, batch)

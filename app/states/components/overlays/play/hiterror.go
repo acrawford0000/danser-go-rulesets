@@ -205,16 +205,39 @@ func (meter *HitErrorMeter) Update(time float64) {
 }
 
 func (meter *HitErrorMeter) Draw(batch *batch.QuadBatch, alpha float64) {
+	meter.DrawBar(batch, alpha, true)
+}
+
+func (meter *HitErrorMeter) LayoutBounds() (vector.Vector2d, vector.Vector2d) {
+	config := settings.Gameplay.HitErrorMeter
+	width := 1.6 * float64(meter.diff.Hit50) * config.Scale
+	if config.ScaleWithSpeed {
+		width /= meter.diff.Speed
+	}
+	height := errorBase * 4 * config.Scale
+	return vector.NewVec2d(meter.Width/2-width/2+config.XOffset, meter.Height-height+config.YOffset), vector.NewVec2d(width, height)
+}
+
+func (meter *HitErrorMeter) DrawOpacity(alpha float64) float64 {
+	if !settings.Gameplay.HitErrorMeter.Show {
+		return 0
+	}
+	return settings.Gameplay.HitErrorMeter.Opacity * meter.errorDisplayFade.GetValue() * alpha
+}
+
+func (meter *HitErrorMeter) UnstableRateText() string { return meter.urText }
+
+func (meter *HitErrorMeter) DrawBar(batch *batch.QuadBatch, alpha float64, showLocalUR bool) {
 	batch.ResetTransform()
 
-	meterAlpha := settings.Gameplay.HitErrorMeter.Opacity * meter.errorDisplayFade.GetValue() * alpha
-	if meterAlpha > 0.001 && settings.Gameplay.HitErrorMeter.Show {
+	meterAlpha := meter.DrawOpacity(alpha)
+	if meterAlpha > 0.001 {
 		batch.SetColor(1, 1, 1, meterAlpha)
 		batch.SetTranslation(vector.NewVec2d(settings.Gameplay.HitErrorMeter.XOffset, settings.Gameplay.HitErrorMeter.YOffset))
 
 		meter.errorDisplay.Draw(meter.lastTime, batch)
 
-		if settings.Gameplay.HitErrorMeter.ShowUnstableRate {
+		if showLocalUR && settings.Gameplay.HitErrorMeter.ShowUnstableRate {
 			pY := meter.Height - (errorBase*4+3.75)*settings.Gameplay.HitErrorMeter.Scale
 			scale := settings.Gameplay.HitErrorMeter.UnstableRateScale
 

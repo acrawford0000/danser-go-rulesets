@@ -38,22 +38,25 @@ func commonParse(data []string, extraIndex int) *HitObject {
 	return hitObject
 }
 
-func parseExtras(data []string, extraIndex int) (info audio.HitSoundInfo) {
-	if extraIndex < len(data) && len(data[extraIndex]) > 0 {
-		extras := strings.Split(data[extraIndex], ":")
-
-		info.SampleSet, _ = strconv.Atoi(extras[0])
-		info.AdditionSet, _ = strconv.Atoi(extras[1])
-
-		if len(extras) > 2 {
-			info.CustomIndex, _ = strconv.Atoi(extras[2])
-		}
-
-		if len(extras) > 3 {
-			volume, _ := strconv.Atoi(extras[3])
-			info.CustomVolume = float64(volume) / 100.0
-		}
+func parseExtras(data []string, extraIndex int) audio.HitSoundInfo {
+	if extraIndex < len(data) {
+		return ParseHitSoundInfo(data[extraIndex])
 	}
+	return audio.HitSoundInfo{}
+}
 
-	return
+func ParseHitSoundInfo(value string) (info audio.HitSoundInfo) {
+	extras := strings.SplitN(value, ":", 5)
+	info.SampleSet, _ = strconv.Atoi(extras[0])
+	if len(extras) > 1 {
+		info.AdditionSet, _ = strconv.Atoi(extras[1])
+	}
+	if len(extras) > 2 {
+		info.CustomIndex, _ = strconv.Atoi(extras[2])
+	}
+	if len(extras) > 3 {
+		volume, _ := strconv.Atoi(extras[3])
+		info.CustomVolume = float64(volume) / 100.0
+	}
+	return info
 }

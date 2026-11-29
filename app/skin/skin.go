@@ -94,10 +94,10 @@ func checkInit() {
 		log.Println("SkinManager: Loading fallback skin:", FallbackSkin)
 
 		var err error
-		fallbackPathCache, err = files.NewFileMap(filepath.Join(settings.General.GetSkinsDir(), FallbackSkin))
+		fallbackPathCache, err = openSkinFiles(FallbackSkin)
 
 		if err != nil {
-			log.Println("SkinManager:", FallbackSkin, "does not exist, falling back to default...")
+			log.Printf("SkinManager: cannot load fallback %q: %v", FallbackSkin, err)
 			FallbackSkin = defaultName
 		} else {
 			log.Println(fmt.Sprintf("SkinManager: Fallback skin \"%s\" loaded.", FallbackSkin))
@@ -117,10 +117,10 @@ func tryLoadSkin(name, fallbackName string) {
 	log.Println("SkinManager: Loading skin:", name)
 
 	var err error
-	skinPathCache, err = files.NewFileMap(filepath.Join(settings.General.GetSkinsDir(), name))
+	skinPathCache, err = openSkinFiles(name)
 
 	if err != nil {
-		log.Println(fmt.Sprintf("SkinManager: %s does not exist, falling back to %s...", name, fallbackName))
+		log.Printf("SkinManager: cannot load %q: %v. Falling back to %q.", name, err, fallbackName)
 		tryLoadSkin(fallbackName, defaultName)
 	} else {
 		path, err := skinPathCache.GetFile("skin.ini")

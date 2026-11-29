@@ -27,6 +27,9 @@ type general struct {
 	// Directory that contains osu! skins
 	OsuSkinsDir string `long:"true" label:"osu! Skins directory" path:"Select osu! Skins directory"`
 
+	LazerInstallDir string `long:"true" label:"osu!lazer installation" path:"Select the directory containing osu.Game.dll"`
+	LazerDataDir    string `long:"true" label:"osu!lazer data directory" path:"Select the osu!lazer data directory"`
+
 	// Directory that contains osu! replays
 	OsuReplaysDir string `long:"true" label:"osu! Replays directory" path:"Select osu! Replays directory" tooltip:"Don't use replays directory inside danser's directory!"`
 

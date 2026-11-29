@@ -195,3 +195,11 @@ func (counter *ComboCounter) Draw(batch *batch.QuadBatch, alpha float64) {
 	batch.SetColor(1, 1, 1, 1)
 	batch.ResetTransform()
 }
+
+func (counter *ComboCounter) LayoutBounds() (vector.Vector2d, vector.Vector2d) {
+	config := settings.Gameplay.ComboCounter
+	scale := config.Scale * 1.28
+	height := counter.comboFont.GetSize() * scale
+	width := counter.comboFont.GetWidth(counter.comboFont.GetSize(), fmt.Sprintf("%dx", counter.comboDisplay)) * scale
+	return vector.NewVec2d(config.XOffset+3.2, config.YOffset+counter.ScaledHeight-12.8-height), vector.NewVec2d(width, height)
+}

@@ -33,6 +33,7 @@ import (
 	"github.com/wieku/danser-go/app/graphics"
 	"github.com/wieku/danser-go/app/graphics/gui/drawables"
 	"github.com/wieku/danser-go/app/osuapi"
+	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/states/components/common"
 	"github.com/wieku/danser-go/build"
@@ -61,7 +62,10 @@ const (
 	Replay
 	Knockout
 	Play
+	PlayTaiko
 )
+
+func (m Mode) isPlayMode() bool { return m == Play || m == PlayTaiko }
 
 func (m Mode) String() string {
 	switch m {
@@ -75,12 +79,14 @@ func (m Mode) String() string {
 		return "Watch knockout"
 	case Play:
 		return "Play osu!standard"
+	case PlayTaiko:
+		return "Play osu!taiko"
 	}
 
 	return ""
 }
 
-var modes = []Mode{CursorDance, DanserReplay, Replay, Knockout, Play}
+var modes = []Mode{CursorDance, DanserReplay, Replay, Knockout, Play, PlayTaiko}
 
 type PMode int
 
@@ -597,7 +603,7 @@ func (l *launcher) Draw() {
 			l.batch.DrawStObject(vector.NewVec2d(0, settings.Graphics.GetHeightF()), vector.BottomLeft, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, bSnow)
 
 			//record button
-			if launcherConfig.CurrentMode != Play {
+			if !launcherConfig.CurrentMode.isPlayMode() {
 				l.batch.DrawStObject(l.recordSnowPos.Copy64().AddS(0, 2), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[2])
 			}
 
@@ -612,7 +618,7 @@ func (l *launcher) Draw() {
 
 		}
 
-		if l.bld.currentMap != nil && l.prevMap != l.bld.currentMap {
+		if l.bld.currentMap != nil && l.prevMap != l.bld.currentMap && l.bld.currentMap.Mode == 0 {
 			l.bg.SetBeatmap(l.bld.currentMap, false, false)
 
 			l.prevMap = l.bld.currentMap
@@ -713,8 +719,12 @@ func (l *launcher) drawMain() {
 		if imgui.BeginCombo("##mode", launcherConfig.CurrentMode.String()) {
 			for _, m := range modes {
 				if imgui.SelectableBoolV(m.String(), launcherConfig.CurrentMode == m, 0, vzero()) {
-					if m == Play {
+					if m.isPlayMode() {
 						launcherConfig.CurrentPMode = Watch
+					}
+					if m != launcherConfig.CurrentMode && (m == PlayTaiko || l.bld.taikoBeatmap != "") {
+						l.bld.currentMap = nil
+						l.bld.taikoBeatmap = ""
 					}
 
 					if m != Replay {
@@ -819,6 +829,8 @@ func (l *launcher) drawControls() {
 		l.selectReplay()
 	case Knockout:
 		l.newKnockout()
+	case PlayTaiko:
+		l.selectTaikoBeatmap()
 	default:
 		l.showSelect()
 	}
@@ -844,8 +856,15 @@ func (l *launcher) drawControls() {
 			imgui.BeginDisabled()
 		}
 
+		taikoMap := l.bld.currentMap != nil && l.bld.currentMap.Mode == beatmap.ModeTaiko
+		if taikoMap {
+			imgui.BeginDisabled()
+		}
 		if imgui.ButtonV("Mods", vec2(-1, imgui.TextLineHeight()*2)) {
 			l.openPopup(newModPopup(l.bld))
+		}
+		if taikoMap {
+			imgui.EndDisabled()
 		}
 
 		if nilMap && imgui.IsItemHoveredV(imgui.HoveredFlagsAllowWhenDisabled) {
@@ -947,6 +966,9 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 
 	for _, rPath := range p {
 		replay, err := l.loadReplay(rPath)
+		if err == nil && replay.parsedReplay.PlayMode != 0 {
+			err = fmt.Errorf("knockout currently requires osu!standard replays")
+		}
 
 		if err != nil {
 			if errorCollection != "" {
@@ -1004,6 +1026,21 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 }
 
 func (l *launcher) trySelectReplay(replay *knockoutReplay) {
+	if replay.parsedReplay.PlayMode == beatmap.ModeTaiko {
+		result, err := taiko.LoadReplayData(replay.parsedReplay, "", l.currentConfig.General.GetSongsDir())
+		if err != nil {
+			showMessage(mError, "Couldn't find the Taiko replay's beatmap: %s", err)
+			return
+		}
+		launcherConfig.CurrentMode = Replay
+		l.bld.taikoBeatmap = result.BeatmapPath
+		l.bld.replayPath = replay.path
+		l.bld.setMap(result.Map.Metadata)
+		l.bld.setReplay(replay.parsedReplay)
+		replay.parsedReplay.ReplayData = nil
+		return
+	}
+	l.bld.taikoBeatmap = ""
 	for _, bMap := range l.beatmaps {
 		if strings.ToLower(bMap.MD5) == strings.ToLower(replay.parsedReplay.BeatmapMD5) {
 			launcherConfig.CurrentMode = Replay
@@ -1087,8 +1124,12 @@ func (l *launcher) loadReplay(p string) (*knockoutReplay, error) {
 		return nil, fmt.Errorf("failed to parse replay: %s", err)
 	}
 
-	if replay.PlayMode != 0 {
-		return nil, errors.New("only osu!standard mode is supported")
+	if replay.PlayMode != 0 && replay.PlayMode != beatmap.ModeTaiko {
+		return nil, errors.New("only osu!standard and osu!taiko modes are supported")
+	}
+	if replay.PlayMode == beatmap.ModeTaiko && (replay.OsuVersion < 30000000 || replay.Mods != 0 ||
+		replay.ScoreInfo != nil && len(replay.ScoreInfo.Mods) > 0) {
+		return nil, errors.New("Taiko requires a No Mod lazer replay")
 	}
 
 	if replay.ReplayData == nil || len(replay.ReplayData) < 2 {
@@ -1097,7 +1138,9 @@ func (l *launcher) loadReplay(p string) (*knockoutReplay, error) {
 
 	// dump unneeded data as it's not needed anymore to save memory
 	replay.LifebarGraph = nil
-	replay.ReplayData = nil
+	if replay.PlayMode == 0 {
+		replay.ReplayData = nil
+	}
 
 	diff := difficulty.NewDifficulty(5, 5, 5, 5)
 
@@ -1162,10 +1205,37 @@ func (l *launcher) showSelect() {
 	imgui.PopFont()
 }
 
+func (l *launcher) selectTaikoBeatmap() {
+	imgui.PushFont(Font, 32)
+	if imgui.ButtonV("Select Taiko map", vec2((imgui.WindowWidth()-40)/3, imgui.TextLineHeight()*2)) {
+		dir := l.currentConfig.General.GetSongsDir()
+		if l.bld.taikoBeatmap != "" {
+			dir = filepath.Dir(l.bld.taikoBeatmap)
+		}
+		path, err := dialog.File().Filter("osu! beatmap (*.osu)", "osu").Title("Select native Taiko beatmap").SetStartDir(dir).Load()
+		if err == nil {
+			replay, err := taiko.LoadLive(path)
+			if err != nil {
+				showMessage(mError, "%s", err)
+			} else {
+				l.bld.setMap(replay.Map.Metadata)
+				l.bld.taikoBeatmap = replay.BeatmapPath
+			}
+		}
+	}
+	imgui.PopFont()
+	imgui.PushFont(Font, 20)
+	if b := l.bld.currentMap; b != nil {
+		imgui.TextUnformatted(fmt.Sprintf("%s - %s [%s]", b.Artist, b.Name, b.Difficulty))
+	}
+	imgui.TextUnformatted("Configure keys and offset under Input / Taiko.")
+	imgui.PopFont()
+}
+
 func (l *launcher) drawLowerPanel() {
 	w, h := contentRegionMax().X, contentRegionMax().Y
 
-	if launcherConfig.CurrentMode != Play {
+	if !launcherConfig.CurrentMode.isPlayMode() {
 		showProgress := launcherConfig.CurrentPMode == Record && l.showProgressBar
 
 		spacing := imgui.FrameHeightWithSpacing()
@@ -1847,7 +1917,7 @@ func (l *launcher) startDanser() {
 
 				showMessage(mError, "danser crashed! %s\n\n%s", err.Error(), pMsg)
 			})
-		} else if launcherConfig.CurrentPMode != Watch && launcherConfig.CurrentMode != Play {
+		} else if launcherConfig.CurrentPMode != Watch && !launcherConfig.CurrentMode.isPlayMode() {
 			if launcherConfig.ShowFileAfter && resultFile != "" {
 				platform.ShowFileInManager(resultFile)
 			}

@@ -140,3 +140,31 @@ func (sprite *HitDisplay) drawShadowed(batch *batch.QuadBatch, x, y float64, ori
 	batch.SetColorM(rgba)
 	sprite.fnt.DrawOrigin(batch, x, y, origin, 20*size, true, text)
 }
+
+// DrawSkinCounts presents the same replay counts inside a skinned HUD widget.
+// Its layout origin and scale are supplied by the caller's camera.
+func (sprite *HitDisplay) DrawSkinCounts(batch *batch.QuadBatch, alpha float64, showLabel bool) {
+	config := settings.Gameplay.HitCounter
+	alpha *= config.Opacity
+	if !config.Show || alpha < 0.01 {
+		return
+	}
+	batch.ResetTransform()
+	for i, item := range []struct {
+		label, value string
+		tint         *settings.HSV
+	}{
+		{"GREAT", sprite.hit300Text, config.Color300},
+		{"OK", sprite.hit100Text, config.Color100},
+		{"MEH", sprite.hit50Text, config.Color50},
+		{"MISS", sprite.hitMissText, config.ColorMiss},
+	} {
+		y := float64(i) * 27
+		if showLabel {
+			batch.SetColor(1, 1, 1, alpha)
+			sprite.fnt.DrawOrigin(batch, 0, y+5, vector.TopLeft, 13, false, item.label)
+		}
+		sprite.drawShadowed(batch, 138, y, vector.TopRight, 1, item.tint, float32(alpha), item.value)
+	}
+	batch.ResetTransform()
+}

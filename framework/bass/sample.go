@@ -35,7 +35,7 @@ func StopLoops() {
 
 func NewSample(path string) *Sample {
 	f, err := os.Open(path)
-	if os.IsNotExist(err) {
+	if err != nil {
 		return nil
 	}
 
@@ -57,7 +57,7 @@ func NewSampleData(data []byte) *Sample {
 
 		C.BASS_SampleSetData(sample.bassSample, unsafe.Pointer(&emptyData[0]))
 	} else {
-		sample.bassSample = C.BASS_SampleLoad(1, unsafe.Pointer(&data[0]), 0, C.DWORD(len(data)), 32, C.BASS_SAMPLE_OVER_POS)
+		sample.bassSample = loadSampleData(data)
 	}
 
 	return sample
@@ -65,6 +65,24 @@ func NewSampleData(data []byte) *Sample {
 
 func (sample *Sample) GetLength() float64 {
 	return float64(C.BASS_ChannelBytes2Seconds(sample.bassSample, C.BASS_ChannelGetLength(sample.bassSample, C.BASS_POS_BYTE)))
+}
+
+// LoadSample returns nil when the file cannot be read or decoded. A valid silent
+// sample is still usable and can deliberately suppress a sound.
+func LoadSample(path string) *Sample {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	handle := loadSampleData(data)
+	if handle == 0 {
+		return nil
+	}
+	return &Sample{bassSample: handle}
+}
+
+func loadSampleData(data []byte) C.DWORD {
+	return C.BASS_SampleLoad(1, unsafe.Pointer(&data[0]), 0, C.DWORD(len(data)), 32, C.BASS_SAMPLE_OVER_POS)
 }
 
 func (sample *Sample) Play() *SampleChannel {
@@ -166,6 +184,10 @@ func StopSample(channel *SampleChannel) {
 
 		C.BASS_ChannelFree(channel.channel)
 	}
+}
+
+func (channel *SampleChannel) IsMixed() bool {
+	return channel.channel != 0 && C.BASS_Mixer_ChannelGetMixer(channel.channel) != 0
 }
 
 func PauseSample(channel *SampleChannel) {

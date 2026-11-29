@@ -876,6 +876,12 @@ func (set *OsuRuleSet) GetFinalDiffAttribs(cursor *graphics.Cursor) api.Attribut
 	return set.oppDiffs[subSet.player.maskedModString][len(set.oppDiffs[subSet.player.maskedModString])-1]
 }
 
+func (set *OsuRuleSet) GetPerfectPP(cursor *graphics.Cursor) api.PPv2Results {
+	subSet := set.cursors[cursor]
+	return subSet.ppv2.Calculate(set.GetFinalDiffAttribs(cursor),
+		api.PerfScore{CountGreat: -1, MaxCombo: -1, Accuracy: 1, SliderEnd: -1}, subSet.player.diff)
+}
+
 func (set *OsuRuleSet) GetScore(cursor *graphics.Cursor) Score {
 	return *(set.cursors[cursor].score)
 }

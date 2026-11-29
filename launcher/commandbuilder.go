@@ -34,7 +34,8 @@ type builder struct {
 	speed floatParam
 	pitch floatParam
 
-	currentMap *beatmap.BeatMap
+	currentMap   *beatmap.BeatMap
+	taikoBeatmap string
 
 	replayPath    string
 	currentReplay *rplpa.Replay
@@ -177,11 +178,15 @@ func (b *builder) getArguments() (args []string) {
 	if currentMode == Replay {
 		args = append(args, "-replay", b.replayPath)
 
-		if !b.sourceDiff.Equals(b.diff) {
+		if b.currentReplay != nil && b.currentReplay.PlayMode == beatmap.ModeTaiko {
+			args = append(args, "-beatmap-file", b.taikoBeatmap)
+		} else if !b.sourceDiff.Equals(b.diff) {
 			bt, _ := json.Marshal(b.diff.ExportMods2())
 
 			args = append(args, "-mods2", string(bt))
 		}
+	} else if currentMode == PlayTaiko {
+		args = append(args, "-play", "-beatmap-file", b.taikoBeatmap)
 	} else {
 		args = append(args, "-md5", b.currentMap.MD5)
 
@@ -211,7 +216,7 @@ func (b *builder) getArguments() (args []string) {
 		}
 	}
 
-	if currentMode != Play && currentPMode != Watch {
+	if !currentMode.isPlayMode() && currentPMode != Watch {
 		oEmpty := true
 
 		if tr := strings.TrimSpace(b.outputName); tr != "" {

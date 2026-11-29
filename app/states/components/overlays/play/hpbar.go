@@ -126,6 +126,14 @@ func (hpBar *HpBar) Update(time float64) {
 	hpBar.lastTime = time
 }
 
+func (hpBar *HpBar) LayoutSize() vector.Vector2d {
+	width, height := float64(hpBar.healthBar.Texture.Width)+hpBar.hpBasePosition.X, float64(hpBar.healthBar.Texture.Height)+hpBar.hpBasePosition.Y
+	if texture := hpBar.healthBackground.Texture; texture != nil {
+		width, height = max(width, float64(texture.Width)), max(height, float64(texture.Height))
+	}
+	return vector.NewVec2d(width, height).Scl(settings.Gameplay.HpBar.Scale)
+}
+
 func (hpBar *HpBar) Draw(batch *batch.QuadBatch, alpha float64) {
 	hpAlpha := settings.Gameplay.HpBar.Opacity * hpBar.hpFade.GetValue() * alpha
 
