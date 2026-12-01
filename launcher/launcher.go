@@ -160,7 +160,8 @@ type launcher struct {
 
 	newDefault bool
 
-	mapsLoaded bool
+	mapsLoaded    bool
+	libraryNotice string
 
 	newCloneOpened bool
 
@@ -428,7 +429,7 @@ func (l *launcher) startContext() {
 				return
 			}
 
-			if strings.HasSuffix(event.Names[0], ".osz") {
+			if strings.EqualFold(filepath.Ext(event.Names[0]), ".osz") {
 				l.loadOSZs(event.Names)
 			} else if len(event.Names) > 1 {
 				l.trySelectReplaysFromPaths(event.Names)
@@ -486,6 +487,7 @@ func (l *launcher) loadBeatmaps() {
 	l.splashText = "Loading maps...\nThis may take a while..."
 
 	l.beatmaps = make([]*beatmap.BeatMap, 0)
+	l.libraryNotice = ""
 
 	err := database.Init()
 	if err != nil {
@@ -494,7 +496,7 @@ func (l *launcher) loadBeatmaps() {
 	} else {
 		bSplash := "Loading maps...\nThis may take a while...\n\n"
 
-		beatmaps := database.LoadPlayableBeatmaps(launcherConfig.SkipMapUpdate, func(stage database.ImportStage, processed, target int) {
+		beatmaps, libraryErr := database.LoadPlayableBeatmaps(launcherConfig.SkipMapUpdate, func(stage database.ImportStage, processed, target int) {
 			switch stage {
 			case database.Discovery:
 				l.splashText = bSplash + "Searching for .osu files...\n\n"
@@ -528,6 +530,20 @@ func (l *launcher) loadBeatmaps() {
 		})
 
 		l.beatmaps = beatmaps
+		if len(beatmaps) == 0 {
+			data, _ := settings.General.GetLazerDataDir()
+			switch {
+			case libraryErr != nil:
+				l.libraryNotice = "Could not open the osu!lazer library."
+			case settings.General.OsuSongsDir != "" && !settings.General.HasStableSongs():
+				l.libraryNotice = "Check the configured Songs folder."
+			case data == "" && !settings.General.HasStableSongs():
+				l.libraryNotice = "No osu! libraries found."
+			default:
+				l.libraryNotice = "No beatmaps found."
+			}
+			log.Println("Library setup:", l.libraryNotice)
+		}
 
 		//database.Close()
 	}
@@ -916,6 +932,17 @@ func (l *launcher) drawControls() {
 		l.selectNativeBeatmap(launcherConfig.CurrentMode.nativeMode())
 	default:
 		l.showSelect()
+	}
+
+	if l.libraryNotice != "" && l.bld.currentMap == nil {
+		imgui.SetCursorPos(vec2(20, 174))
+		imgui.TextUnformatted(l.libraryNotice)
+		if imgui.Button("Configure library") {
+			l.openCurrentSettingsEditor()
+			l.currentEditor.searchString = ""
+			l.currentEditor.search()
+			l.currentEditor.scrollTo = "General"
+		}
 	}
 
 	imgui.SetCursorPos(vec2(20, 204+34))
@@ -1461,8 +1488,15 @@ func (l *launcher) mapsForMode(mode int64) []*beatmap.BeatMap {
 func applyLibrarySettings(config *settings.Config) {
 	settings.General.OsuSongsDir = config.General.OsuSongsDir
 	settings.General.OsuSkinsDir = config.General.OsuSkinsDir
+	settings.General.OsuReplaysDir = config.General.OsuReplaysDir
 	settings.General.LazerDataDir = config.General.LazerDataDir
 	settings.General.LazerInstallDir = config.General.LazerInstallDir
+}
+
+func librarySourcesChanged(config *settings.Config) bool {
+	return !compareDirs(config.General.OsuSongsDir, settings.General.OsuSongsDir) ||
+		config.General.LazerDataDir != settings.General.LazerDataDir ||
+		config.General.LazerInstallDir != settings.General.LazerInstallDir
 }
 
 func (l *launcher) drawLowerPanel() {
@@ -1867,8 +1901,9 @@ func (l *launcher) openCurrentSettingsEditor() {
 		settings.SaveCredentials(false)
 		l.currentConfig.Save("", false)
 
-		if !compareDirs(l.currentConfig.General.OsuSongsDir, settings.General.OsuSongsDir) || l.currentConfig.General.LazerDataDir != settings.General.LazerDataDir {
-			applyLibrarySettings(l.currentConfig)
+		reload := librarySourcesChanged(l.currentConfig)
+		applyLibrarySettings(l.currentConfig)
+		if reload {
 			l.reloadMaps(nil)
 		}
 	}
@@ -1984,7 +2019,7 @@ func (l *launcher) setConfig(s string) {
 	if err != nil {
 		showMessage(mError, "Failed to read \"%s\" profile. Error: %s", s, err)
 	} else {
-		reload := !compareDirs(eConfig.General.OsuSongsDir, settings.General.OsuSongsDir) || eConfig.General.LazerDataDir != settings.General.LazerDataDir
+		reload := librarySourcesChanged(eConfig)
 
 		l.bld.config = s
 		l.currentConfig = eConfig
@@ -2200,16 +2235,22 @@ func (l *launcher) openPopup(p iPopup) {
 }
 
 func (l *launcher) loadOSZs(names []string) {
+	if !settings.General.HasStableSongs() {
+		showMessage(mInfo, "Choose a Songs folder in Edit → General to import .osz files into Danser. You can also import them in osu!lazer.")
+		return
+	}
+	songs := settings.General.GetSongsDir()
+
 	closeWatcher()
 	l.beatmapDirUpdated = false
 
 	reload := false
 
 	for _, name := range names {
-		if strings.HasSuffix(name, ".osz") {
+		if strings.EqualFold(filepath.Ext(name), ".osz") {
 			fileName := filepath.Base(name)
 
-			err := files.MoveFile(name, filepath.Join(settings.General.GetSongsDir(), fileName))
+			err := moveBeatmapArchive(name, filepath.Join(songs, fileName))
 			if err != nil {
 				showMessage(mError, "Failed to move \"%s\" to Songs folder: %s", name, err)
 			} else {
@@ -2231,6 +2272,20 @@ func (l *launcher) loadOSZs(names []string) {
 	} else {
 		l.setupWatcher()
 	}
+}
+
+func moveBeatmapArchive(source, destination string) error {
+	info, err := os.Stat(destination)
+	if os.IsNotExist(err) {
+		return files.MoveFile(source, destination)
+	}
+	if err != nil {
+		return err
+	}
+	if original, err := os.Stat(source); err == nil && os.SameFile(original, info) {
+		return nil
+	}
+	return fmt.Errorf("%s already exists in the Songs folder", filepath.Base(destination))
 }
 
 func (l *launcher) reloadMaps(after func()) {

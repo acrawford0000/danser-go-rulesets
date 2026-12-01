@@ -140,7 +140,6 @@ func (editor *settingsEditor) drawEditor() {
 
 				if imgui.BeginChildStrV("##Editor navigation", vec2(imgui.FontSize()*1.5+9, -1), imgui.ChildFlagsNone, imgui.WindowFlagsAlwaysVerticalScrollbar) {
 					navScrolling = handleDragScroll()
-					editor.scrollTo = ""
 
 					imgui.PushStyleVarFloat(imgui.StyleVarFrameRounding, 0)
 					imgui.PushStyleVarFloat(imgui.StyleVarFrameBorderSize, 0)
@@ -372,13 +371,13 @@ func (editor *settingsEditor) drawSettings() {
 			if j > 0 {
 				imgui.Dummy(vec2(1, 2*padY))
 			}
+			if editor.scrollTo == lbl {
+				imgui.SetScrollYFloat(imgui.CursorPos().Y)
+				editor.scrollTo = ""
+			}
 
 			drawNew := true
 			if v, ok := editor.sectionCache["Main."+lbl]; ok {
-				if editor.scrollTo == lbl {
-					imgui.SetScrollYFloat(v.X)
-				}
-
 				if (sc1 > v.Y || sc2 < v.X) && !forceDrawNew {
 					drawNew = false
 					dummyExactY(v.Y - v.X)

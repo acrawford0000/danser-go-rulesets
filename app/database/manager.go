@@ -161,11 +161,11 @@ func Init() error {
 }
 
 func LoadBeatmaps(skipDatabaseCheck bool, importListener ImportListener) []*beatmap.BeatMap {
-	maps := LoadPlayableBeatmaps(skipDatabaseCheck, importListener)
+	maps, _ := LoadPlayableBeatmaps(skipDatabaseCheck, importListener)
 	return slices.DeleteFunc(maps, func(b *beatmap.BeatMap) bool { return b.Mode != 0 })
 }
 
-func LoadPlayableBeatmaps(skipDatabaseCheck bool, importListener ImportListener) []*beatmap.BeatMap {
+func LoadPlayableBeatmaps(skipDatabaseCheck bool, importListener ImportListener) ([]*beatmap.BeatMap, error) {
 	var allMaps []*beatmap.BeatMap
 	if songsDir != "" {
 		var unpackedMaps []string
@@ -201,7 +201,7 @@ func LoadPlayableBeatmaps(skipDatabaseCheck bool, importListener ImportListener)
 		}
 	}
 	log.Println("DatabaseManager: Loaded", len(maps), "unique playable charts.")
-	return maps
+	return maps, err
 }
 
 func unpackMaps() (dirs []string) {

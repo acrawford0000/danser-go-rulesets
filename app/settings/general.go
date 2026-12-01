@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 
@@ -11,12 +12,7 @@ import (
 var General = initGeneral()
 
 func initGeneral() *general {
-	osuBaseDir := getOsuInstallation()
-
 	return &general{
-		OsuSongsDir:       filepath.Join(osuBaseDir, "Songs"),
-		OsuSkinsDir:       filepath.Join(osuBaseDir, "Skins"),
-		OsuReplaysDir:     filepath.Join(osuBaseDir, "Replays"),
 		DiscordPresenceOn: true,
 		UnpackOszFiles:    true,
 		VerboseImportLogs: false,
@@ -25,16 +21,16 @@ func initGeneral() *general {
 
 type general struct {
 	// Directory that contains osu! songs
-	OsuSongsDir string `long:"true" label:"osu!stable Songs directory" path:"Select osu!stable Songs directory"`
+	OsuSongsDir string `long:"true" label:"osu!stable Songs directory" path:"Select the Songs directory" tooltip:"Leave blank for automatic discovery. You can also choose a standalone Songs folder."`
 
 	// Directory that contains osu! skins
-	OsuSkinsDir string `long:"true" label:"osu!stable Skins directory" path:"Select osu!stable Skins directory"`
+	OsuSkinsDir string `long:"true" label:"osu!stable Skins directory" path:"Select osu!stable Skins directory" tooltip:"Leave blank for automatic discovery."`
 
-	LazerInstallDir string `skip:"true"`
 	LazerDataDir    string `long:"true" label:"osu!lazer folder" path:"Select the osu!lazer data folder (contains client.realm)" tooltip:"Leave blank to use the detected osu!lazer library. Includes beatmaps, skins, and local replays."`
+	LazerInstallDir string `long:"true" label:"osu!lazer application folder (optional)" path:"Select the osu!lazer application folder" tooltip:"Use this only if Danser cannot locate the installed osu!lazer application."`
 
 	// Directory that contains osu! replays
-	OsuReplaysDir string `long:"true" label:"osu! Replays directory" path:"Select osu! Replays directory" tooltip:"Don't use replays directory inside danser's directory!"`
+	OsuReplaysDir string `long:"true" label:"osu!stable Replays directory" path:"Select osu!stable Replays directory" tooltip:"Leave blank for automatic discovery."`
 
 	// Whether discord should show that danser is on
 	DiscordPresenceOn bool `label:"Discord Rich Presence"`
@@ -47,15 +43,31 @@ type general struct {
 }
 
 func (g *general) GetSongsDir() string {
-	return generalPath(g.OsuSongsDir)
+	if path := generalPath(g.OsuSongsDir); path != "" {
+		return path
+	}
+	return detectedStable().songs
 }
 
 func (g *general) GetSkinsDir() string {
-	return generalPath(g.OsuSkinsDir)
+	if path := generalPath(g.OsuSkinsDir); path != "" {
+		return path
+	}
+	return cmp.Or(g.siblingOfSongs("Skins"), detectedStable().skins)
 }
 
 func (g *general) GetReplaysDir() string {
-	return generalPath(g.OsuReplaysDir)
+	if path := generalPath(g.OsuReplaysDir); path != "" {
+		return path
+	}
+	return cmp.Or(g.siblingOfSongs("Replays"), detectedStable().replays)
+}
+
+func (g *general) siblingOfSongs(name string) string {
+	if songs := generalPath(g.OsuSongsDir); songs != "" {
+		return existingDirectory(filepath.Join(filepath.Dir(songs), name))
+	}
+	return ""
 }
 
 func generalPath(path string) string {
@@ -66,11 +78,7 @@ func generalPath(path string) string {
 }
 
 func (g *general) HasStableSongs() bool {
-	if g.OsuSongsDir == "" {
-		return false
-	}
-	info, err := os.Stat(g.GetSongsDir())
-	return err == nil && info.IsDir()
+	return existingDirectory(g.GetSongsDir()) != ""
 }
 
 func (g *general) GetLazerDataDir() (string, error) {
@@ -84,8 +92,15 @@ func (g *general) GetLazerInstallDir() string {
 
 func (g *general) LazerLibrary() (*lazer.Library, error) {
 	data, err := g.GetLazerDataDir()
-	if err != nil {
+	if err != nil || data == "" {
 		return nil, err
 	}
 	return lazer.Open(data, g.GetLazerInstallDir())
+}
+
+func existingDirectory(path string) string {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return path
+	}
+	return ""
 }

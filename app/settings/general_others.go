@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 )
 
-func getOsuInstallation() string {
-	dir, _ := os.UserHomeDir()
-	return filepath.Join(dir, ".osu")
+func stableInstallRoots() []string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return []string{filepath.Join(home, ".osu")}
+	}
+	return nil
 }

@@ -3,37 +3,54 @@
 package settings
 
 import (
-	"golang.org/x/sys/windows/registry"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
-func getOsuInstallation() (path string) {
-	path = filepath.Join(os.Getenv("localappdata"), "osu!")
-
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Classes\osu!\shell\open\command`, registry.QUERY_VALUE)
-	if err != nil {
-		return
-	}
-
-	defer key.Close()
-
-	s, _, err := key.GetStringValue("")
-	if err != nil {
-		return
-	}
-
-	// Extracting exe path from (example): "D:\osu!\osu!.exe" "%1"
-	if i := strings.IndexRune(s, '"'); i > -1 {
-		s = s[i+1:]
-
-		if i = strings.IndexRune(s, '"'); i > -1 {
-			s = s[:i]
+func stableInstallRoots() []string {
+	var paths []string
+	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+		for _, progID := range []string{"osustable.File.osz", "osu!"} {
+			key, err := registry.OpenKey(root, `Software\Classes\`+progID+`\shell\open\command`, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			command, valueType, err := key.GetStringValue("")
+			key.Close()
+			if err != nil {
+				continue
+			}
+			if valueType == registry.EXPAND_SZ {
+				command, err = registry.ExpandString(command)
+				if err != nil {
+					continue
+				}
+			}
+			if path := stableExecutableDir(command); path != "" {
+				paths = append(paths, path)
+			}
 		}
 	}
+	if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		paths = append(paths, filepath.Join(local, "osu!"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".osu"))
+	}
+	return paths
+}
 
-	path = filepath.Dir(s)
-
-	return
+func stableExecutableDir(command string) string {
+	args, err := windows.DecomposeCommandLine(strings.TrimSpace(command))
+	if err != nil || len(args) == 0 || !filepath.IsAbs(args[0]) || !strings.EqualFold(filepath.Base(args[0]), "osu!.exe") {
+		return ""
+	}
+	if info, err := os.Stat(args[0]); err == nil && info.Mode().IsRegular() {
+		return filepath.Dir(args[0])
+	}
+	return ""
 }

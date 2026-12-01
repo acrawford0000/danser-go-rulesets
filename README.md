@@ -26,9 +26,11 @@ As danser is in development phase, some things may break. If that happens please
 
 ## Running Danser
 
-### osu!lazer library on Windows
+### osu! libraries on Windows
 
-Danser detects the default osu!lazer library and follows a moved library configured by lazer. To choose it manually, set **General → osu!lazer folder** to the folder containing `client.realm`. The osu!stable paths are optional. Imported beatmaps, skin entries, and local replays are available directly from lazer. The Windows package includes the library reader and uses the runtime supplied by osu!lazer.
+On first launch, leave the library paths blank for automatic detection. Danser looks for osu!stable in Windows app data and through its file associations, and follows osu!lazer's storage location when the library has been moved. Imported beatmaps, skins, and local replays are available directly from lazer. The Windows package includes the library reader and uses the runtime supplied by osu!lazer.
+
+Select **Configure library** if Danser cannot find a playable library. Under **Edit → General**, choose an osu!stable or standalone **Songs** folder, or set **osu!lazer folder** to the folder containing `client.realm`. The optional osu!lazer application folder helps with a custom install that Danser cannot locate. A Songs folder works without an osu! installation and supports importing `.osz` files.
 
 Choose **Play osu!taiko**, **Play osu!mania**, or **Play osu!catch** to select a chart for that ruleset. Set keys and gameplay calibration under **Input**. Mania and Catch pause with **F10**. The **Mods** dialog lists the implemented mods for the selected mode. Choose **Watch a replay → Lazer replays** for local play history. **Audio → Use skin hitsounds** applies to all four modes on the next launch.
 

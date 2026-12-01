@@ -37,9 +37,9 @@ func DataDir(configured, base string) (string, error) {
 	return "", nil
 }
 
-func InstallDir(configured, legacy, data, base string) string {
+func InstallDir(configured, application, data, base string) string {
 	var candidates []string
-	for _, path := range []string{configured, legacy, data} {
+	for _, path := range []string{application, configured, data} {
 		if path != "" {
 			candidates = append(candidates, absolute(path, base))
 		}
@@ -97,7 +97,8 @@ func findData(path string) string {
 }
 
 func isInstall(path string) bool {
-	return isFile(filepath.Join(path, "Realm.dll")) && isFile(filepath.Join(path, "osu.Game.dll"))
+	return isFile(filepath.Join(path, "Realm.dll")) && isFile(filepath.Join(path, "osu.Game.dll")) &&
+		(runtime.GOOS != "windows" || isFile(filepath.Join(path, "coreclr.dll")))
 }
 
 func isFile(path string) bool {

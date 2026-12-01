@@ -45,3 +45,21 @@ func TestDataFolderFollowsLazerStoragePointer(t *testing.T) {
 		t.Fatalf("data directory = %q (%v), want %q", got, err, data)
 	}
 }
+
+func TestApplicationOverrideTakesPrecedence(t *testing.T) {
+	data, install := t.TempDir(), t.TempDir()
+	app := filepath.Join(install, "current")
+	if err := os.Mkdir(app, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{data, app} {
+		for _, name := range []string{"Realm.dll", "osu.Game.dll", "coreclr.dll"} {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := InstallDir(data, install, data, ""); got != app {
+		t.Fatalf("osu!lazer install = %q, want manual application override %q", got, app)
+	}
+}
