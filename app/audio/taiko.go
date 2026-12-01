@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/skin"
 	"github.com/wieku/danser-go/framework/bass"
@@ -56,6 +57,7 @@ type taikoSampleKey struct {
 type TaikoDrums struct {
 	skinSamples                       *skin.GameplaySampleResolver
 	stockFiles                        *files.FileMap
+	classicSamples                    map[string]*bass.Sample
 	cache                             map[taikoSampleKey]*bass.Sample
 	generated                         [len(taikoSounds)]*bass.Sample
 	voices                            [2][]*bass.SampleChannel
@@ -81,6 +83,14 @@ func NewTaikoDrums(media *files.FileMap) *TaikoDrums {
 		media = nil
 	}
 	drums.skinSamples = skin.NewGameplaySampleResolver(media, drums.stockFiles)
+	if samples, err := lazer.ClassicTaikoSamples(settings.General.GetLazerInstallDir()); err != nil {
+		log.Printf("osu!lazer Classic Taiko samples unavailable: %v", err)
+	} else {
+		drums.classicSamples = make(map[string]*bass.Sample, len(samples))
+		for name, data := range samples {
+			drums.classicSamples[name] = bass.NewSampleData(data)
+		}
+	}
 	return drums
 }
 
@@ -181,6 +191,11 @@ func (d *TaikoDrums) sample(key taikoSampleKey) *bass.Sample {
 				source = "Taiko bank " + name
 				break
 			}
+		}
+	}
+	if sample == nil {
+		if sample = d.classicSamples[baseName]; sample != nil {
+			source = "osu!lazer Classic taiko-" + baseName + ".wav"
 		}
 	}
 	if sample == nil {

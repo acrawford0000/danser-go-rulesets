@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/AllenDang/cimgui-go/imgui"
+	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/fsnotify/fsnotify"
 	"github.com/go-gl/gl/v3.3-core/gl"
 	"github.com/go-gl/mathgl/mgl32"
@@ -34,6 +35,7 @@ import (
 	"github.com/wieku/danser-go/app/graphics/gui/drawables"
 	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/app/osuapi"
+	"github.com/wieku/danser-go/app/rulesets/playmods"
 	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/states/components/common"
@@ -64,9 +66,23 @@ const (
 	Knockout
 	Play
 	PlayTaiko
+	PlayMania
+	PlayCatch
 )
 
-func (m Mode) isPlayMode() bool { return m == Play || m == PlayTaiko }
+func (m Mode) isPlayMode() bool { return m == Play || m.nativeMode() != 0 }
+
+func (m Mode) nativeMode() int64 {
+	switch m {
+	case PlayTaiko:
+		return beatmap.ModeTaiko
+	case PlayMania:
+		return beatmap.ModeMania
+	case PlayCatch:
+		return beatmap.ModeCatch
+	}
+	return 0
+}
 
 func (m Mode) String() string {
 	switch m {
@@ -82,12 +98,21 @@ func (m Mode) String() string {
 		return "Play osu!standard"
 	case PlayTaiko:
 		return "Play osu!taiko"
+	case PlayMania:
+		return "Play osu!mania"
+	case PlayCatch:
+		return "Play osu!catch"
 	}
 
 	return ""
 }
 
-var modes = []Mode{CursorDance, DanserReplay, Replay, Knockout, Play, PlayTaiko}
+var modes = []Mode{CursorDance, DanserReplay, Replay, Knockout, Play, PlayTaiko, PlayMania, PlayCatch}
+
+const (
+	launcherMinWidth  = 800
+	launcherMinHeight = 534
+)
 
 type PMode int
 
@@ -143,7 +168,6 @@ type launcher struct {
 	configPrevName string
 
 	newCloneName     string
-	refreshRate      float32
 	configEditOpened bool
 	configEditPos    imgui.Vec2
 
@@ -237,20 +261,40 @@ func StartLauncher() {
 
 		goroutines.CallMain(launcher.startContext)
 
+		// On Windows, the native resize loop can hold SDL_PollEvent until the
+		// mouse is released. SDL emits live expose events during that loop.
+		pollingEvents := false
+		resizeWatch := sdl.NewEventFilter(func(event *sdl.Event) bool {
+			if event.Type == sdl.EVENT_WINDOW_EXPOSED && event.WindowEvent().Data1 == 1 &&
+				sdl.IsMainThread() && pollingEvents && !gcontext.IsMinimized() {
+				pollingEvents = false
+				launcher.Draw()
+				gcontext.SwapBuffers()
+				pollingEvents = true
+			}
+			return true
+		})
+		if err := sdl.AddEventWatch(resizeWatch); err != nil {
+			log.Println("Could not watch live launcher resizing:", err)
+		}
+		defer sdl.RemoveEventWatch(resizeWatch)
+
 		for !gcontext.ShouldClose() {
 			goroutines.CallMain(func() {
-				if !gcontext.IsMinimized() {
+				if gcontext.IsMinimized() {
+					time.Sleep(time.Second / 30)
+				} else {
 					if !gcontext.IsFocused() {
 						gcontext.SetSwapInterval(2)
 					} else {
 						gcontext.SetSwapInterval(1)
 					}
-				} else {
-					gcontext.SetSwapInterval(int(launcher.refreshRate / 10))
+					launcher.Draw()
+					gcontext.SwapBuffers()
 				}
-				launcher.Draw()
-				gcontext.SwapBuffers()
+				pollingEvents = true
 				gcontext.HandleEvents()
+				pollingEvents = false
 			})
 		}
 	})
@@ -284,8 +328,6 @@ func (l *launcher) startContext() {
 		panic(err)
 	}
 
-	l.refreshRate = gcontext.GetPrimaryRefreshRate()
-
 	l.tryCreateDefaultConfig()
 	l.createConfigList()
 	settings.LoadCredentials()
@@ -310,9 +352,10 @@ func (l *launcher) startContext() {
 
 	l.currentConfig = c
 
+	width, height := launcherWindowSize()
 	settings.Graphics.Fullscreen = false
-	settings.Graphics.WindowWidth = 800
-	settings.Graphics.WindowHeight = 534
+	settings.Graphics.WindowWidth = int64(width)
+	settings.Graphics.WindowHeight = int64(height)
 
 	iconName := "dansercoin*"
 
@@ -320,8 +363,11 @@ func (l *launcher) startContext() {
 		iconName += "-s"
 	}
 
-	gcontext.SDLCreateWindow(800, 534, "danser-go "+build.VERSION+" launcher", gcontext.OptionalProps{
+	gcontext.SDLCreateWindow(width, height, "danser-go "+build.VERSION+" launcher", gcontext.OptionalProps{
 		IconName:       iconName,
+		Resizable:      true,
+		MinWidth:       launcherMinWidth,
+		MinHeight:      launcherMinHeight,
 		ScaleToMonitor: true,
 		BuiltinMSAA:    true,
 	})
@@ -546,9 +592,32 @@ func lazerExportsDir(data string) string {
 	return ""
 }
 
+func launcherWindowSize() (width, height int) {
+	width = max(launcherMinWidth, launcherConfig.WindowWidth)
+	height = max(launcherMinHeight, launcherConfig.WindowHeight)
+	if bounds, err := sdl.GetPrimaryDisplay().UsableBounds(); err == nil {
+		// Leave space for the native frame and title bar.
+		width = min(width, max(launcherMinWidth, int(bounds.W)-32))
+		height = min(height, max(launcherMinHeight, int(bounds.H)-48))
+	}
+	return width, height
+}
+
 func (l *launcher) Draw() {
-	w, h := gcontext.GetFramebufferSize() //l.win.GetFramebufferSize()
-	viewport.Push(w, h)
+	w, h, pixelWidth, pixelHeight := gcontext.GetWindowSizes()
+	if min(w, h, pixelWidth, pixelHeight) <= 0 {
+		return
+	}
+
+	if !gcontext.IsMaximized() && !gcontext.IsMinimized() {
+		launcherConfig.WindowWidth = w
+		launcherConfig.WindowHeight = h
+	}
+	settings.Graphics.WindowWidth = int64(w)
+	settings.Graphics.WindowHeight = int64(h)
+
+	beginImgui(w, h, pixelWidth, pixelHeight)
+	viewport.Push(pixelWidth, pixelHeight)
 
 	if l.bg.HasBackground() {
 		gl.ClearColor(0, 0, 0, 1.0)
@@ -558,12 +627,6 @@ func (l *launcher) Draw() {
 
 	gl.Clear(gl.COLOR_BUFFER_BIT)
 	gl.Enable(gl.SCISSOR_TEST)
-
-	w, h = int(settings.Graphics.WindowWidth), int(settings.Graphics.WindowHeight)
-
-	settings.Graphics.Fullscreen = false
-	settings.Graphics.WindowWidth = int64(w)
-	settings.Graphics.WindowHeight = int64(h)
 
 	if l.currentConfig != nil {
 		settings.Audio.GeneralVolume = l.currentConfig.Audio.GeneralVolume
@@ -577,8 +640,11 @@ func (l *launcher) Draw() {
 
 	settings.Playfield.Background.Triangles.Speed = l.triangleSpeed.GetValue()
 
-	pX := (float64(imgui.MousePos().X) * 2 / settings.Graphics.GetWidthF()) - 1
-	pY := (float64(imgui.MousePos().Y) * 2 / settings.Graphics.GetHeightF()) - 1
+	var pX, pY float64
+	if imgui.IsMousePosValid() {
+		pX = float64(imgui.MousePos().X)*2/float64(w) - 1
+		pY = float64(imgui.MousePos().Y)*2/float64(h) - 1
+	}
 
 	l.bg.Update(t, -pX, pY)
 
@@ -596,6 +662,10 @@ func (l *launcher) Draw() {
 	l.batch.SetCamera(mgl32.Ortho(0, float32(w), float32(h), 0, -1, 1))
 
 	l.batch.Begin()
+
+	// Keep the preview centred over the right-hand action as the window changes shape.
+	previewX := 20 + float64(w-40)*0.8
+	previewY := (float64(h) - 4) / 2
 
 	if l.winter {
 		l.snow.Update(t)
@@ -618,12 +688,12 @@ func (l *launcher) Draw() {
 			}
 
 			//danse button
-			l.batch.DrawStObject(vector.NewVec2d(624, 448), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[1])
+			l.batch.DrawStObject(vector.NewVec2d(previewX, float64(h)-86), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[1])
 
-			l.batch.DrawStObject(vector.NewVec2d(115, 240), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[4])
+			l.batch.DrawStObject(vector.NewVec2d(20+float64(w-40)/8, 240), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[4])
 
 			if launcherConfig.CurrentMode != Replay {
-				l.batch.DrawStObject(vector.NewVec2d(314, 240), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[3])
+				l.batch.DrawStObject(vector.NewVec2d(20+3*float64(w-40)/8, 240), vector.BottomCentre, vector.NewVec2d(1, 1), false, false, 0, color2.NewL(1), false, *graphics.Snow[3])
 			}
 
 		}
@@ -645,12 +715,13 @@ func (l *launcher) Draw() {
 			}
 		}
 
-		l.coin.SetPosition(vector.NewVec2d(468+155.5, 180+85))
+		l.coin.SetPosition(vector.NewVec2d(previewX, previewY))
 
+		previewHeight := min(float64(h), float64(w)*float64(launcherMinHeight)/launcherMinWidth)
 		if l.christmas {
-			l.coin.SetScale(float64(h) / 5)
+			l.coin.SetScale(previewHeight / 5)
 		} else {
-			l.coin.SetScale(float64(h) / 4)
+			l.coin.SetScale(previewHeight / 4)
 		}
 
 		l.coin.SetRotation(0.1)
@@ -662,13 +733,12 @@ func (l *launcher) Draw() {
 	l.batch.End()
 
 	l.drawImgui()
+	drawImguiFrame(pixelWidth, pixelHeight)
 
 	viewport.Pop()
 }
 
 func (l *launcher) drawImgui() {
-	Begin()
-
 	resetPopupHierarchyInfo()
 
 	lock := l.danserRunning
@@ -704,8 +774,6 @@ func (l *launcher) drawImgui() {
 	if lock {
 		imgui.PopItemFlag()
 	}
-
-	DrawImgui()
 }
 
 func (l *launcher) drawMain() {
@@ -732,11 +800,12 @@ func (l *launcher) drawMain() {
 					if m.isPlayMode() {
 						launcherConfig.CurrentPMode = Watch
 					}
-					if m != launcherConfig.CurrentMode && (m == PlayTaiko || l.bld.currentMap != nil && l.bld.currentMap.Mode == beatmap.ModeTaiko) {
+					if m != launcherConfig.CurrentMode && (m.nativeMode() != 0 || l.bld.currentMap != nil && l.bld.currentMap.Mode != 0) {
 						l.bld.currentMap = nil
 						l.bld.taikoBeatmap = ""
+						l.bld.nativeMods = nil
 					}
-					if l.selectWindow != nil && m != launcherConfig.CurrentMode && (m == PlayTaiko || launcherConfig.CurrentMode == PlayTaiko) {
+					if l.selectWindow != nil && m.nativeMode() != launcherConfig.CurrentMode.nativeMode() {
 						l.selectWindow.stopPreview()
 						l.selectWindow = nil
 					}
@@ -843,8 +912,8 @@ func (l *launcher) drawControls() {
 		l.selectReplay()
 	case Knockout:
 		l.newKnockout()
-	case PlayTaiko:
-		l.selectTaikoBeatmap()
+	case PlayTaiko, PlayMania, PlayCatch:
+		l.selectNativeBeatmap(launcherConfig.CurrentMode.nativeMode())
 	default:
 		l.showSelect()
 	}
@@ -870,15 +939,12 @@ func (l *launcher) drawControls() {
 			imgui.BeginDisabled()
 		}
 
-		taikoMap := l.bld.currentMap != nil && l.bld.currentMap.Mode == beatmap.ModeTaiko
-		if taikoMap {
-			imgui.BeginDisabled()
-		}
 		if imgui.ButtonV("Mods", vec2(-1, imgui.TextLineHeight()*2)) {
-			l.openPopup(newModPopup(l.bld))
-		}
-		if taikoMap {
-			imgui.EndDisabled()
+			if rule := l.bld.nativeRuleset(); rule != 0 {
+				l.openPopup(newPopupF("Ruleset mods", popMedium, func() { drawNativeMods(l.bld, rule) }))
+			} else {
+				l.openPopup(newModPopup(l.bld))
+			}
 		}
 
 		if nilMap && imgui.IsItemHoveredV(imgui.HoveredFlagsAllowWhenDisabled) {
@@ -1013,6 +1079,7 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 		for _, replay := range replays {
 			for _, bMap := range l.beatmaps {
 				if strings.ToLower(bMap.MD5) == strings.ToLower(replay.parsedReplay.BeatmapMD5) {
+					l.resetSongPicker()
 					launcherConfig.CurrentMode = Knockout
 					l.bld.setMap(bMap)
 
@@ -1062,6 +1129,7 @@ func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 			showMessage(mError, "Couldn't find the Taiko replay's beatmap: %s", err)
 			return
 		}
+		l.resetSongPicker()
 		launcherConfig.CurrentMode = Replay
 		l.bld.replayPath = replay.path
 		l.bld.setMap(result.Map.Metadata)
@@ -1074,17 +1142,30 @@ func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 	}
 	l.bld.taikoBeatmap = ""
 	for _, bMap := range l.beatmaps {
-		if strings.ToLower(bMap.MD5) == strings.ToLower(replay.parsedReplay.BeatmapMD5) {
+		mode := int64(replay.parsedReplay.PlayMode)
+		if strings.EqualFold(bMap.MD5, replay.parsedReplay.BeatmapMD5) && (bMap.Mode == mode || mode == beatmap.ModeCatch && bMap.Mode == 0) {
+			l.resetSongPicker()
 			launcherConfig.CurrentMode = Replay
 			l.bld.replayPath = replay.path
 			l.bld.setMap(bMap)
+			if mode != 0 && bMap.LazerChart == nil {
+				l.bld.taikoBeatmap = bMap.ChartPath()
+			}
 			l.bld.setReplay(replay.parsedReplay)
+			replay.parsedReplay.ReplayData = nil
 
 			return
 		}
 	}
 
 	showMessage(mError, "Replay uses an unknown map. Please download the map beforehand.")
+}
+
+func (l *launcher) resetSongPicker() {
+	if l.selectWindow != nil {
+		l.selectWindow.stopPreview()
+		l.selectWindow = nil
+	}
 }
 
 func (l *launcher) newKnockout() {
@@ -1159,12 +1240,16 @@ func (l *launcher) readReplay(p string) (*knockoutReplay, error) {
 		return nil, fmt.Errorf("failed to parse replay: %s", err)
 	}
 
-	if replay.PlayMode != 0 && replay.PlayMode != beatmap.ModeTaiko {
-		return nil, errors.New("only osu!standard and osu!taiko modes are supported")
+	if replay.PlayMode > beatmap.ModeMania {
+		return nil, errors.New("unknown replay ruleset")
 	}
-	if replay.PlayMode == beatmap.ModeTaiko && (replay.OsuVersion < 30000000 || replay.Mods != 0 ||
-		replay.ScoreInfo != nil && len(replay.ScoreInfo.Mods) > 0) {
-		return nil, errors.New("Taiko requires a No Mod lazer replay")
+	if replay.PlayMode == beatmap.ModeTaiko && replay.OsuVersion < 30000000 {
+		return nil, errors.New("Taiko requires a lazer replay")
+	}
+	if replay.PlayMode != 0 {
+		if _, err := playmods.Parse(int64(replay.PlayMode), playmods.ReplayList(replay)); err != nil {
+			return nil, err
+		}
 	}
 
 	if replay.ReplayData == nil || len(replay.ReplayData) < 2 {
@@ -1240,11 +1325,12 @@ func (l *launcher) showSelect() {
 	imgui.PopFont()
 }
 
-func (l *launcher) selectTaikoBeatmap() {
+func (l *launcher) selectNativeBeatmap(mode int64) {
+	name := map[int64]string{beatmap.ModeTaiko: "Taiko", beatmap.ModeMania: "Mania", beatmap.ModeCatch: "Catch"}[mode]
 	imgui.PushFont(Font, 32)
-	if imgui.ButtonV("Select Taiko map", vec2((imgui.WindowWidth()-40)/3, imgui.TextLineHeight()*2)) {
+	if imgui.ButtonV("Select "+name+" map", vec2((imgui.WindowWidth()-40)/3, imgui.TextLineHeight()*2)) {
 		if l.selectWindow == nil {
-			l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(beatmap.ModeTaiko))
+			l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(mode))
 		}
 		l.selectWindow.open()
 		l.openPopup(l.selectWindow)
@@ -1255,14 +1341,16 @@ func (l *launcher) selectTaikoBeatmap() {
 		if l.bld.taikoBeatmap != "" {
 			dir = filepath.Dir(l.bld.taikoBeatmap)
 		}
-		path, err := dialog.File().Filter("osu! beatmap (*.osu)", "osu").Title("Select native Taiko beatmap").SetStartDir(dir).Load()
+		path, err := dialog.File().Filter("osu! beatmap (*.osu)", "osu").Title("Select native " + name + " beatmap").SetStartDir(dir).Load()
 		if err == nil {
-			replay, err := taiko.LoadLive(path)
+			metadata, err := beatmap.ReadNativeBeatMap(path, nil)
 			if err != nil {
 				showMessage(mError, "%s", err)
+			} else if metadata.Mode != mode {
+				showMessage(mError, "Select a native %s chart", name)
 			} else {
-				l.bld.setMap(replay.Map.Metadata)
-				l.bld.taikoBeatmap = replay.BeatmapPath
+				l.bld.setMap(metadata)
+				l.bld.taikoBeatmap = path
 			}
 		}
 	}
@@ -1271,8 +1359,32 @@ func (l *launcher) selectTaikoBeatmap() {
 	if b := l.bld.currentMap; b != nil {
 		imgui.TextUnformatted(fmt.Sprintf("%s - %s [%s]", b.Artist, b.Name, b.Difficulty))
 	}
-	imgui.TextUnformatted("Configure keys and offset under Input / Taiko.")
+	imgui.TextUnformatted("Configure keys and offset under Input / " + name + ".")
 	imgui.PopFont()
+}
+
+func drawNativeMods(b *builder, mode int64) {
+	if launcherConfig.CurrentMode == Replay && b.currentReplay != nil {
+		var names []string
+		for _, mod := range playmods.ReplayList(b.currentReplay) {
+			names = append(names, mod.Acronym)
+		}
+		imgui.TextUnformatted("Replay mods: " + cmp.Or(strings.Join(names, ", "), "No Mod"))
+		return
+	}
+	rate := []string{"DT", "NC", "HT", "DC"}
+	for _, name := range playmods.Supported(mode) {
+		isOn := slices.Contains(b.nativeMods, name)
+		if !imgui.Checkbox(name, &isOn) {
+			continue
+		}
+		b.nativeMods = slices.DeleteFunc(b.nativeMods, func(existing string) bool {
+			return existing == name || isOn && (slices.Contains(rate, name) && slices.Contains(rate, existing) || name == "EZ" && existing == "HR" || name == "HR" && existing == "EZ")
+		})
+		if isOn {
+			b.nativeMods = append(b.nativeMods, name)
+		}
+	}
 }
 
 func (l *launcher) selectLazerReplay() {
@@ -1291,11 +1403,16 @@ func (l *launcher) selectLazerReplay() {
 	options := make([]replayOption, 0, len(items))
 	seen := make(map[string]bool)
 	for _, item := range items {
-		if seen[item.File.Hash] || item.Path() == "" || lib.Chart(item.MD5) == nil {
+		chart := lib.Chart(item.MD5)
+		if seen[item.File.Hash] || item.Path() == "" || chart == nil || item.Mode != chart.Mode && !(item.Mode == "fruits" && chart.Mode == "osu") {
 			continue
 		}
 		seen[item.File.Hash] = true
-		label := fmt.Sprintf("%s [%s] · %s · %s", item.Title, item.Difficulty, item.Mode, item.Date.Local().Format("2006-01-02 15:04"))
+		displayMode := item.Mode
+		if displayMode == "fruits" {
+			displayMode = "catch"
+		}
+		label := fmt.Sprintf("%s [%s] · %s · %s", item.Title, item.Difficulty, displayMode, item.Date.Local().Format("2006-01-02 15:04"))
 		options = append(options, replayOption{item.Path(), label, item.File.Hash, strings.ToLower(label)})
 	}
 	if len(options) == 0 {
@@ -1428,6 +1545,16 @@ func (l *launcher) drawLowerPanel() {
 		}
 	}
 
+	if launcherConfig.CurrentMode.isPlayMode() && l.currentConfig != nil {
+		imgui.SetCursorPos(vec2(20, h-imgui.FrameHeightWithSpacing()))
+		if imgui.Checkbox("Fullscreen", &l.currentConfig.Graphics.Fullscreen) {
+			l.currentConfig.Save("", false)
+		}
+		if imgui.IsItemHovered() {
+			imgui.SetTooltip("Uses the selected profile's fullscreen resolution. Set it under Edit → Graphics.")
+		}
+	}
+
 	fHwS := imgui.FrameHeightWithSpacing()*2 - imgui.CurrentStyle().FramePadding().X
 
 	bW := (w) / 4
@@ -1517,11 +1644,7 @@ func (l *launcher) drawConfigPanel() {
 		imgui.TableNextColumn()
 
 		if imgui.ButtonV("Launcher settings", vec2(-1, 0)) {
-			wSize := imgui.WindowSize()
-
-			lEditor := newPopupF("About", popCustom, drawLauncherConfig)
-			lEditor.width = wSize.X / 2
-			lEditor.height = wSize.Y * 0.9
+			lEditor := newPopupF("About", popTall, drawLauncherConfig)
 
 			lEditor.setCloseListener(func() {
 				saveLauncherConfig()
@@ -2098,7 +2221,7 @@ func (l *launcher) loadOSZs(names []string) {
 	if reload {
 		l.reloadMaps(func() {
 			if l.selectWindow == nil {
-				l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(0))
+				l.selectWindow = newSongSelectPopup(l.bld, l.mapsForMode(launcherConfig.CurrentMode.nativeMode()))
 			}
 
 			if l.bld.knockoutReplays == nil && l.bld.currentReplay == nil {
@@ -2128,11 +2251,7 @@ func (l *launcher) reloadMaps(after func()) {
 			}
 
 			if l.selectWindow != nil {
-				mode := int64(0)
-				if launcherConfig.CurrentMode == PlayTaiko {
-					mode = beatmap.ModeTaiko
-				}
-				l.selectWindow.setBeatmaps(l.mapsForMode(mode))
+				l.selectWindow.setBeatmaps(l.mapsForMode(launcherConfig.CurrentMode.nativeMode()))
 			}
 
 			if after != nil {

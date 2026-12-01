@@ -97,6 +97,11 @@ func (p *TaikoPlayer) Draw(_ float64) {
 			p.centerText(width/2, height*.83, 18, "Finished · "+settings.Input.RestartKey+" to restart", taikoWhite)
 		}
 	}
+	if !settings.RECORD && (settings.Graphics.ShowFPS || settings.DEBUG) && p.frameTime.GetAverage() > 0 {
+		fps := fmt.Sprintf("%.0f fps (%.2f ms)", p.frameTime.GetFPS(), p.frameTime.GetAverage())
+		p.font.DrawOriginRotationColor(p.batch, width-7, height-7, vector.BottomRight, 12, 0, true, taikoBlack, fps)
+		p.font.DrawOriginRotationColor(p.batch, width-8, height-8, vector.BottomRight, 12, 0, true, taikoWhite, fps)
+	}
 	p.batch.End()
 }
 
@@ -333,6 +338,13 @@ func (p *TaikoPlayer) drawHUD(width, now float64) {
 	accuracy := fmt.Sprintf("%.2f%%", s.Accuracy()*100)
 	accuracyLeft := width - 16 - p.font.GetWidth(23, accuracy)
 	p.font.Draw(p.batch, accuracyLeft, 78, 23, accuracy)
+	if perf := p.officialPerformance; perf != nil {
+		label := fmt.Sprintf("%.2f stars", perf.Stars)
+		if perf.PP != nil {
+			label += fmt.Sprintf("   Replay %.1f pp", *perf.PP)
+		}
+		p.font.DrawOrigin(p.batch, width-94, 99, vector.TopRight, 15, false, label)
+	}
 	pie := skin.LazerComponent{Position: vector.NewVec2d(accuracyLeft-22, 66), Origin: 18}
 	mapProgress := skin.LazerSongProgress(now, 0, p.replay.Map.Notes[0].StartTime, p.lastObjectEnd)
 	pie.DrawLegacyProgress(p.batch, p.hudShapes, vector.NewVec2d(width, 720), 26.0/33, mapProgress, 1)

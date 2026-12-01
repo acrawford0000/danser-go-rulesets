@@ -36,6 +36,7 @@ type builder struct {
 
 	currentMap   *beatmap.BeatMap
 	taikoBeatmap string
+	nativeMods   []string
 
 	replayPath    string
 	currentReplay *rplpa.Replay
@@ -83,7 +84,7 @@ func newBuilder() *builder {
 func (b *builder) setMap(bMap *beatmap.BeatMap) {
 	b.currentMap = bMap
 	b.taikoBeatmap = ""
-	if bMap.Mode == beatmap.ModeTaiko && bMap.LazerChart == nil && bMap.File != "" {
+	if bMap.Mode != 0 && bMap.LazerChart == nil && bMap.File != "" {
 		b.taikoBeatmap = bMap.ChartPath()
 	}
 
@@ -116,6 +117,13 @@ func (b *builder) setMap(bMap *beatmap.BeatMap) {
 	b.baseDiff.SetCS(bMap.Diff.GetBaseCS())
 	b.baseDiff.SetHP(bMap.Diff.GetBaseHP())
 	b.baseDiff.SetMods(b.diff.Mods)
+}
+
+func (b *builder) nativeRuleset() int64 {
+	if launcherConfig.CurrentMode == Replay && b.currentReplay != nil {
+		return int64(b.currentReplay.PlayMode)
+	}
+	return launcherConfig.CurrentMode.nativeMode()
 }
 
 func (b *builder) setReplay(replay *rplpa.Replay) {
@@ -182,7 +190,7 @@ func (b *builder) getArguments() (args []string) {
 	if currentMode == Replay {
 		args = append(args, "-replay", b.replayPath)
 
-		if b.currentReplay != nil && b.currentReplay.PlayMode == beatmap.ModeTaiko {
+		if b.currentReplay != nil && b.currentReplay.PlayMode != 0 {
 			if b.taikoBeatmap != "" {
 				args = append(args, "-beatmap-file", b.taikoBeatmap)
 			}
@@ -191,11 +199,25 @@ func (b *builder) getArguments() (args []string) {
 
 			args = append(args, "-mods2", string(bt))
 		}
-	} else if currentMode == PlayTaiko {
-		if b.currentMap != nil && b.currentMap.LazerChart != nil {
-			args = append(args, "-play", "-lazer-taiko", b.currentMap.MD5)
+	} else if mode := currentMode.nativeMode(); mode != 0 {
+		args = append(args, "-play")
+		if currentMode == PlayTaiko && b.currentMap != nil && b.currentMap.LazerChart != nil {
+			args = append(args, "-lazer-taiko", b.currentMap.MD5)
 		} else {
-			args = append(args, "-play", "-beatmap-file", b.taikoBeatmap)
+			if mode == beatmap.ModeMania {
+				args = append(args, "-ruleset", "mania")
+			}
+			if mode == beatmap.ModeCatch {
+				args = append(args, "-ruleset", "catch")
+			}
+			if b.currentMap != nil && b.currentMap.LazerChart != nil {
+				args = append(args, "-lazer-chart", b.currentMap.MD5)
+			} else {
+				args = append(args, "-beatmap-file", b.taikoBeatmap)
+			}
+		}
+		if len(b.nativeMods) > 0 {
+			args = append(args, "-mods", strings.Join(b.nativeMods, ""))
 		}
 	} else {
 		args = append(args, "-md5", b.currentMap.MD5)

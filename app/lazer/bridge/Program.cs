@@ -1,9 +1,23 @@
+using System.Reflection;
 using System.Text.Json;
 
 try
 {
     if (args.Length != 1)
         throw new ArgumentException("Expected the full path to client.realm.");
+
+    if (args[0] == "--classic-taiko-samples")
+    {
+        using var sampleOutput = Console.OpenStandardOutput();
+        JsonSerializer.Serialize(sampleOutput, ReadClassicTaikoSamples());
+        return 0;
+    }
+
+    if (args[0] == "--performance")
+    {
+        RulesetPerformance.Run();
+        return 0;
+    }
 
     // Bind to the installed Realm version instead of requiring a particular
     // version of its managed assembly on the user's machine.
@@ -32,7 +46,7 @@ try
                 continue;
 
             var mode = (string)map.Ruleset.ShortName;
-            if ((bool)map.Hidden || (mode != "osu" && mode != "taiko"))
+            if ((bool)map.Hidden || !IsGameplayMode(mode))
                 continue;
 
             dynamic metadata = map.Metadata;
@@ -61,7 +75,7 @@ try
             continue;
 
         var mode = (string)score.Ruleset.ShortName;
-        if (mode != "osu" && mode != "taiko")
+        if (!IsGameplayMode(mode))
             continue;
 
         foreach (NamedFile file in NamedFiles(score.Files))
@@ -93,6 +107,28 @@ static List<NamedFile> NamedFiles(IEnumerable<dynamic> files)
     }
 
     return result;
+}
+
+static bool IsGameplayMode(string mode) => mode is "osu" or "taiko" or "fruits" or "mania";
+
+static Dictionary<string, byte[]> ReadClassicTaikoSamples()
+{
+    var resources = Assembly.Load("osu.Game.Resources");
+    var samples = new Dictionary<string, byte[]>();
+    foreach (var bank in new[] { "normal", "soft", "drum" })
+    {
+        foreach (var sound in new[] { "hitnormal", "hitclap", "hitfinish", "hitwhistle" })
+        {
+            var name = $"{bank}-{sound}";
+            using var sample = resources.GetManifestResourceStream($"osu.Game.Resources.Skins.Legacy.taiko-{name}.wav");
+            if (sample == null)
+                continue;
+            using var buffer = new MemoryStream();
+            sample.CopyTo(buffer);
+            samples.Add(name, buffer.ToArray());
+        }
+    }
+    return samples;
 }
 
 record Library(List<Set> Sets, List<Skin> Skins, List<Replay> Replays);

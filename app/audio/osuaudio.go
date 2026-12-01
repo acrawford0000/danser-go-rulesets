@@ -36,32 +36,40 @@ func AddListener(function func(sampleSet int, hitsoundIndex, index int, volume f
 }
 
 func LoadSamples() {
-	Samples[0][0] = LoadSample("normal-hitnormal")
-	Samples[0][1] = LoadSample("normal-hitwhistle")
-	Samples[0][2] = LoadSample("normal-hitfinish")
-	Samples[0][3] = LoadSample("normal-hitclap")
-	Samples[0][4] = LoadSample("normal-slidertick")
-	Samples[0][5] = LoadSample("normal-sliderslide")
-	Samples[0][6] = LoadSample("normal-sliderwhistle")
+	Samples[0][0] = skin.GetGameplaySample("normal-hitnormal")
+	Samples[0][1] = skin.GetGameplaySample("normal-hitwhistle")
+	Samples[0][2] = skin.GetGameplaySample("normal-hitfinish")
+	Samples[0][3] = skin.GetGameplaySample("normal-hitclap")
+	Samples[0][4] = skin.GetGameplaySample("normal-slidertick")
+	Samples[0][5] = skin.GetGameplaySample("normal-sliderslide")
+	Samples[0][6] = skin.GetGameplaySample("normal-sliderwhistle")
 
-	Samples[1][0] = LoadSample("soft-hitnormal")
-	Samples[1][1] = LoadSample("soft-hitwhistle")
-	Samples[1][2] = LoadSample("soft-hitfinish")
-	Samples[1][3] = LoadSample("soft-hitclap")
-	Samples[1][4] = LoadSample("soft-slidertick")
-	Samples[1][5] = LoadSample("soft-sliderslide")
-	Samples[1][6] = LoadSample("soft-sliderwhistle")
+	Samples[1][0] = skin.GetGameplaySample("soft-hitnormal")
+	Samples[1][1] = skin.GetGameplaySample("soft-hitwhistle")
+	Samples[1][2] = skin.GetGameplaySample("soft-hitfinish")
+	Samples[1][3] = skin.GetGameplaySample("soft-hitclap")
+	Samples[1][4] = skin.GetGameplaySample("soft-slidertick")
+	Samples[1][5] = skin.GetGameplaySample("soft-sliderslide")
+	Samples[1][6] = skin.GetGameplaySample("soft-sliderwhistle")
 
-	Samples[2][0] = LoadSample("drum-hitnormal")
-	Samples[2][1] = LoadSample("drum-hitwhistle")
-	Samples[2][2] = LoadSample("drum-hitfinish")
-	Samples[2][3] = LoadSample("drum-hitclap")
-	Samples[2][4] = LoadSample("drum-slidertick")
-	Samples[2][5] = LoadSample("drum-sliderslide")
-	Samples[2][6] = LoadSample("drum-sliderwhistle")
+	Samples[2][0] = skin.GetGameplaySample("drum-hitnormal")
+	Samples[2][1] = skin.GetGameplaySample("drum-hitwhistle")
+	Samples[2][2] = skin.GetGameplaySample("drum-hitfinish")
+	Samples[2][3] = skin.GetGameplaySample("drum-hitclap")
+	Samples[2][4] = skin.GetGameplaySample("drum-slidertick")
+	Samples[2][5] = skin.GetGameplaySample("drum-sliderslide")
+	Samples[2][6] = skin.GetGameplaySample("drum-sliderwhistle")
 }
 
 func PlaySample(sampleSet, additionSet, hitsound, index int, volume float64, objNum int64, xPos float64) {
+	playObjectSample(sampleSet, additionSet, hitsound, index, volume, objNum, xPos, !settings.Audio.UseSkinHitsounds || skin.GetInfo().LayeredHitSounds)
+}
+
+func PlayUnlayeredSample(sampleSet, additionSet, hitsound, index int, volume float64, objNum int64, xPos float64) {
+	playObjectSample(sampleSet, additionSet, hitsound, index, volume, objNum, xPos, false)
+}
+
+func playObjectSample(sampleSet, additionSet, hitsound, index int, volume float64, objNum int64, xPos float64, layered bool) {
 	if additionSet == 0 {
 		additionSet = sampleSet
 	}
@@ -69,7 +77,7 @@ func PlaySample(sampleSet, additionSet, hitsound, index int, volume float64, obj
 	volume = max(volume, 0.08)
 
 	// Play normal
-	if skin.GetInfo().LayeredHitSounds || hitsound&1 > 0 || hitsound == 0 {
+	if layered || hitsound&1 > 0 || hitsound == 0 {
 		playSample(sampleSet, 0, index, volume*0.8, objNum, xPos)
 	}
 

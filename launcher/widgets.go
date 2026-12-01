@@ -20,6 +20,7 @@ const (
 	popCustom  = popupType(iota)
 	popMedium
 	popBig
+	popTall
 )
 
 var sliderSledLastFrame = false
@@ -72,6 +73,9 @@ func (p *popup) draw() {
 		popupSmall(p.name, &p.opened, p.popType == popDynamic, p.ignoreFlags, p.addFlags, p.internalDraw)
 	case popBig:
 		popupWide(p.name, &p.opened, p.ignoreFlags, p.addFlags, p.internalDraw)
+	case popTall:
+		size := imgui.WindowSize()
+		popupInter(p.name, &p.opened, vec2(size.X/2, size.Y*0.9), p.ignoreFlags, p.addFlags, p.internalDraw)
 	}
 }
 
@@ -126,7 +130,9 @@ func popupInter(name string, opened *bool, size imgui.Vec2, ignoreFlags, additio
 			imgui.OpenPopupStr("##" + name)
 		}
 
-		imgui.SetNextWindowSize(size)
+		limit := vec2(wSizeX*0.9, wSizeY*0.9)
+		imgui.SetNextWindowSizeConstraints(vzero(), limit)
+		imgui.SetNextWindowSize(vec2(min(size.X, limit.X), min(size.Y, limit.Y)))
 
 		imgui.SetNextWindowPosV(imgui.Vec2{
 			X: wSizeX / 2,

@@ -19,6 +19,9 @@ func (p *TaikoPlayer) taikoPP(s taiko.Summary) string {
 		return fmt.Sprintf("%.0f", p.livePerformance.Current())
 	}
 	count := s.Great + s.OK + s.Miss
+	if p.officialPerformance != nil && p.officialPerformance.PP != nil && count >= p.regularObjectCount {
+		return fmt.Sprintf("%.0f", *p.officialPerformance.PP)
+	}
 	if count >= len(p.hudPerformance.Points) {
 		return "—"
 	}
@@ -26,10 +29,18 @@ func (p *TaikoPlayer) taikoPP(s taiko.Summary) string {
 }
 
 func (p *TaikoPlayer) taikoScoreAttribute(c skin.LazerComponent, s taiko.Summary) string {
+	mods := "NM"
+	if len(p.replay.Mods.Official) > 0 {
+		names := make([]string, 0, len(p.replay.Mods.Official))
+		for _, mod := range p.replay.Mods.Official {
+			names = append(names, mod.Acronym)
+		}
+		mods = strings.Join(names, "")
+	}
 	return skin.FormatScoreHUD(c, [8]string{
 		p.replay.Header.Username, strconv.FormatInt(s.Score, 10), strconv.Itoa(s.MaxCombo),
 		fmt.Sprintf("%.2f%%", s.Accuracy()*100), p.replay.Header.Timestamp.Format("2006-01-02"),
-		p.taikoPP(s), s.Rank(), "NM",
+		p.taikoPP(s), s.Rank(), mods,
 	})
 }
 

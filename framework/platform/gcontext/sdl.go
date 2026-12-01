@@ -21,6 +21,8 @@ type OptionalProps struct {
 	IconName       string
 	BuiltinMSAA    bool
 	Resizable      bool
+	MinWidth       int
+	MinHeight      int
 	ScaleToMonitor bool
 	Hidden         bool
 	Fullscreen     bool
@@ -106,6 +108,12 @@ func SDLCreateWindow(width, height int, title string, props OptionalProps) {
 		panic(err)
 	}
 
+	if props.MinWidth > 0 || props.MinHeight > 0 {
+		if err = sdlWindow.SetMinimumSize(int32(props.MinWidth), int32(props.MinHeight)); err != nil {
+			panic(err)
+		}
+	}
+
 	if props.Fullscreen {
 		md, err := sdl.GetPrimaryDisplay().CurrentDisplayMode()
 		if err != nil {
@@ -157,6 +165,16 @@ func GetFramebufferSize() (int, int) {
 	return int(w), int(h)
 }
 
+func GetWindowSizes() (width, height, pixelWidth, pixelHeight int) {
+	width, height = GetFramebufferSize()
+	w, h, err := sdlWindow.SizeInPixels()
+	if err != nil {
+		panic(err)
+	}
+
+	return width, height, int(w), int(h)
+}
+
 func IsHovered() bool {
 	return hovered
 }
@@ -173,6 +191,10 @@ func Focus() {
 
 func IsMinimized() bool {
 	return sdlWindow.Flags()&sdl.WINDOW_MINIMIZED > 0
+}
+
+func IsMaximized() bool {
+	return sdlWindow.Flags()&sdl.WINDOW_MAXIMIZED != 0
 }
 
 func GetCursorPosition() (float32, float32) {

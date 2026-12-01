@@ -1137,16 +1137,16 @@ func (editor *settingsEditor) buildString(jsonPath string, f reflect.Value, d re
 			}
 
 			if _, okSearch := d.Tag.Lookup("search"); okSearch {
-				mWidth := imgui.CalcItemWidth() - imgui.CurrentStyle().FramePadding().X*2
+				style := imgui.CurrentStyle()
+				maxWidth := imgui.MainViewport().WorkSize().X - 2*style.DisplaySafeAreaPadding().X
+				width := min(maxWidth, max(imgui.CalcItemWidth(), 26*imgui.FontSize()))
+				height := 10*imgui.FrameHeightWithSpacing() + 2*style.WindowPadding().Y
+				imgui.SetNextWindowSizeConstraints(vec2(width, 0), vec2(width, height))
 
-				if imgui.BeginComboV(jsonPath, lb, imgui.ComboFlagsHeightLarge) {
+				if imgui.BeginCombo(jsonPath, lb) {
 					editor.blockSearch = true
 
-					for _, s := range labels {
-						mWidth = max(mWidth, imgui.CalcTextSizeV(s, false, 0).X+20)
-					}
-
-					imgui.SetNextItemWidth(mWidth)
+					imgui.SetNextItemWidth(-1)
 
 					cSearch := editor.comboSearch[jsonPath]
 
@@ -1175,18 +1175,30 @@ func (editor *settingsEditor) buildString(jsonPath string, f reflect.Value, d re
 						}
 					}
 
-					if len(searchResults) > 0 {
+					if len(searchResults) == 0 {
+						imgui.TextUnformatted("No matching options")
+					} else {
 						sHeight := float32(min(8, len(searchResults)))*imgui.FrameHeightWithSpacing() - imgui.CurrentStyle().ItemSpacing().Y/2
 
-						if imgui.BeginListBoxV("##listbox"+jsonPath, vec2(mWidth, sHeight)) {
+						if imgui.BeginListBoxV("##listbox"+jsonPath, vec2(-1, sHeight)) {
 							editor.scrollCache[jsonPath] = handleDragScroll()
 							focusScroll = focusScroll || imgui.IsWindowAppearing()
 
+							labelWidth := imgui.ContentRegionAvail().X
 							for i, l := range searchResults {
-								if selectableFocus(l+jsonPath, l == lb, focusScroll) {
-									f.SetString(searchValues[i])
+								value := searchValues[i]
+								imgui.PushIDStr(value)
+								if selectableFocus(l+jsonPath, value == base, focusScroll) {
+									f.SetString(value)
 									editor.search()
 								}
+								if imgui.CalcTextSizeV(l, false, 0).X > labelWidth && imgui.BeginItemTooltip() {
+									imgui.PushTextWrapPosV(imgui.CursorPos().X + width)
+									imgui.TextUnformatted(l)
+									imgui.PopTextWrapPos()
+									imgui.EndTooltip()
+								}
+								imgui.PopID()
 							}
 
 							imgui.EndListBox()

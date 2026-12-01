@@ -44,6 +44,8 @@ type launcherConf struct {
 	LastKnockoutPath string
 	CurrentMode      Mode
 	CurrentPMode     PMode
+	WindowWidth      int `json:",omitzero"`
+	WindowHeight     int `json:",omitzero"`
 }
 
 func loadLauncherConfig() {
@@ -85,7 +87,7 @@ func loadLauncherConfig() {
 		launcherConfig.Profile = &def
 	}
 
-	launcherConfig.CurrentMode = mutils.Clamp(launcherConfig.CurrentMode, CursorDance, PlayTaiko)
+	launcherConfig.CurrentMode = mutils.Clamp(launcherConfig.CurrentMode, CursorDance, PlayCatch)
 	launcherConfig.CurrentPMode = mutils.Clamp(launcherConfig.CurrentPMode, Watch, Screenshot)
 
 	saveLauncherConfig()

@@ -7,20 +7,34 @@ $ruleset = [osu.Game.Rulesets.Taiko.TaikoRuleset]::new()
 $store = [osu.Game.Rulesets.AssemblyRulesetStore]::new()
 [osu.Game.Beatmaps.Formats.Decoder]::RegisterDependencies($store)
 $map = [osu.Game.Beatmaps.FlatWorkingBeatmap]::new($Beatmap)
+$mods = [System.Collections.Generic.List[osu.Game.Rulesets.Mods.Mod]]::new()
+foreach ($entry in (ConvertFrom-Json -InputObject $env:DANSER_TAIKO_PERFORMANCE_MODS -AsHashtable)) {
+    if (!$entry) { continue }
+    $apiMod = [osu.Game.Online.API.APIMod]::new()
+    $apiMod.Acronym = $entry.acronym
+    foreach ($key in $entry.settings.Keys) {
+        $apiMod.Settings[$key] = $entry.settings[$key]
+    }
+    $mods.Add([osu.Game.Scoring.ConfiguredModExtensions]::ToMod($apiMod, $ruleset))
+}
+$activeMods = $mods.ToArray()
+$token = [System.Threading.CancellationToken]::None
 $difficulty = $ruleset.CreateDifficultyCalculator($map)
-$timeSeries = $difficulty.CalculateTimed()
-$full = $difficulty.Calculate()
+$timeSeries = $difficulty.CalculateTimed($activeMods, $token)
+$full = $difficulty.Calculate($activeMods, $token)
 $performance = $ruleset.CreatePerformanceCalculator()
 $score = [osu.Game.Scoring.ScoreInfo]::new()
 $score.BeatmapInfo = $map.BeatmapInfo
+$score.Ruleset = $ruleset.RulesetInfo
+$score.Mods = $activeMods
 $great = [osu.Game.Rulesets.Scoring.HitResult]::Great
 $ok = [osu.Game.Rulesets.Scoring.HitResult]::Ok
 $miss = [osu.Game.Rulesets.Scoring.HitResult]::Miss
 $score.Accuracy = 1
 $score.MaxCombo = $full.MaxCombo
-$score.Statistics[$great] = $full.MaxCombo
-$score.Statistics[$ok] = 0
-$score.Statistics[$miss] = 0
+$processor = $ruleset.CreateScoreProcessor()
+$processor.ApplyBeatmap($map.GetPlayableBeatmap($ruleset.RulesetInfo, $activeMods))
+$score.Statistics = $processor.MaximumStatistics
 $maxPP = $performance.Calculate($score, $full).Total
 
 function Measure-Judgement($event) {

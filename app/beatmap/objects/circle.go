@@ -417,3 +417,7 @@ func (circle *Circle) DrawApproach(time float64, color color2.Color, batch *batc
 func (circle *Circle) GetType() Type {
 	return CIRCLE
 }
+
+func (circle *Circle) HitSound() audio.HitSound {
+	return audio.HitSound{Sample: circle.sample, Info: circle.BasicHitSound}
+}

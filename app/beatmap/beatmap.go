@@ -69,6 +69,7 @@ type BeatMap struct {
 
 	pathCache  *files.FileMap
 	LazerChart *lazer.Chart
+	chartPath  string
 
 	stackCalcCache map[int64]bool
 }
@@ -97,15 +98,16 @@ func NewLazerBeatMap(chart *lazer.Chart) *BeatMap {
 	b.MD5, b.Dir, b.File = chart.MD5, chart.SetKey(), chart.SHA256
 	b.Diff = difficulty.NewDifficulty(chart.HP, chart.CS, chart.OD, chart.AR)
 	b.SliderMultiplier, b.Timings.SliderMult, b.Timings.TickRate = 1, 1, 1
-	if chart.Mode == "taiko" {
-		b.Mode = ModeTaiko
-	}
+	b.Mode = RulesetID(chart.Mode)
 	return b
 }
 
 func (beatMap *BeatMap) ChartPath() string {
 	if beatMap.LazerChart != nil {
 		return beatMap.LazerChart.Path()
+	}
+	if beatMap.chartPath != "" {
+		return beatMap.chartPath
 	}
 	return filepath.Join(settings.General.GetSongsDir(), beatMap.Dir, beatMap.File)
 }

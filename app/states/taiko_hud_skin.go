@@ -222,7 +222,10 @@ func (p *TaikoPlayer) taikoAttributeText(c skin.LazerComponent) string {
 		bpm = fmt.Sprintf("%.0f–%.0f", meta.MinBPM, meta.MaxBPM)
 	}
 	stars, maxPP := "—", "—"
-	if p.livePerformance != nil || len(p.hudPerformance.Points) > 0 {
+	if p.officialPerformance != nil {
+		stars = fmt.Sprintf("%.2f", p.officialPerformance.Stars)
+		maxPP = fmt.Sprintf("%.0f", p.officialPerformance.MaxPP)
+	} else if p.livePerformance != nil || len(p.hudPerformance.Points) > 0 {
 		stars = fmt.Sprintf("%.2f", p.hudPerformance.Stars)
 		maxPP = fmt.Sprintf("%.0f", p.hudPerformance.MaxPP)
 	}

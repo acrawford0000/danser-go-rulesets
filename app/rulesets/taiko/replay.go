@@ -13,6 +13,7 @@ import (
 
 	"github.com/wieku/danser-go/app/beatmap"
 	"github.com/wieku/danser-go/app/lazer"
+	"github.com/wieku/danser-go/app/rulesets/playmods"
 	"github.com/wieku/danser-go/framework/files"
 	"github.com/wieku/rplpa"
 )
@@ -49,6 +50,22 @@ type Replay struct {
 	Actions     []ActionChange
 	Live        bool
 	Media       *files.FileMap
+	Mods        playmods.Config
+}
+
+func (r *Replay) ApplyMods(mods playmods.Config) {
+	r.Mods = mods
+	if mods.Swap {
+		for i := range r.Map.Notes {
+			note := &r.Map.Notes[i]
+			switch note.Kind {
+			case beatmap.TaikoCentre:
+				note.Kind = beatmap.TaikoRim
+			case beatmap.TaikoRim:
+				note.Kind = beatmap.TaikoCentre
+			}
+		}
+	}
 }
 
 func LoadLazerLive(chart *lazer.Chart) (*Replay, error) {
@@ -131,7 +148,7 @@ func LoadReplayFromLibrary(header *rplpa.Replay, beatmapPath, songsDir string, l
 			if songsDir == "" {
 				return nil, fmt.Errorf("no native Taiko beatmap matching MD5 %x in the configured libraries", mapHash)
 			}
-			beatmapPath, data, err = findBeatmap(songsDir, mapHash)
+			beatmapPath, data, err = FindBeatmap(songsDir, mapHash)
 		} else {
 			data, err = os.ReadFile(beatmapPath)
 			if err == nil && md5.Sum(data) != mapHash {
@@ -151,7 +168,7 @@ func LoadReplayFromLibrary(header *rplpa.Replay, beatmapPath, songsDir string, l
 	return &Replay{Header: header, Map: parsedMap, BeatmapPath: beatmapPath, Actions: actions, Media: media}, nil
 }
 
-func findBeatmap(songsDir string, hash [md5.Size]byte) (string, []byte, error) {
+func FindBeatmap(songsDir string, hash [md5.Size]byte) (string, []byte, error) {
 	var matchedPath string
 	var matchedData []byte
 	// Search original file bytes. A re-export or edit can change the hash even if the title matches.

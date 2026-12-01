@@ -53,7 +53,7 @@ func LoadPerformance(replay *Replay, install string) (Performance, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	command, script, err := performanceCommand(ctx, replay.BeatmapPath, install)
+	command, script, err := performanceCommand(ctx, replay, install)
 	if err != nil {
 		return result, err
 	}
@@ -72,8 +72,8 @@ func LoadPerformance(replay *Replay, install string) (Performance, error) {
 	return result, nil
 }
 
-func performanceCommand(ctx context.Context, beatmap, install string, flags ...string) (*exec.Cmd, string, error) {
-	path, err := filepath.Abs(beatmap)
+func performanceCommand(ctx context.Context, replay *Replay, install string, flags ...string) (*exec.Cmd, string, error) {
+	path, err := filepath.Abs(replay.BeatmapPath)
 	if err != nil {
 		return nil, "", err
 	}
@@ -85,6 +85,10 @@ func performanceCommand(ctx context.Context, beatmap, install string, flags ...s
 		return nil, "", err
 	}
 	if _, err = os.Stat(filepath.Join(install, "osu.Game.Rulesets.Taiko.dll")); err != nil {
+		return nil, "", err
+	}
+	mods, err := json.Marshal(replay.Mods.Official)
+	if err != nil {
 		return nil, "", err
 	}
 	file, err := os.CreateTemp("", "danser-taiko-*.ps1")
@@ -101,7 +105,9 @@ func performanceCommand(ctx context.Context, beatmap, install string, flags ...s
 		return nil, "", closeErr
 	}
 	args := append([]string{"-NoProfile", "-NonInteractive", "-File", file.Name(), install, path}, flags...)
-	return exec.CommandContext(ctx, "pwsh", args...), file.Name(), nil
+	command := exec.CommandContext(ctx, "pwsh", args...)
+	command.Env = append(os.Environ(), "DANSER_TAIKO_PERFORMANCE_MODS="+string(mods))
+	return command, file.Name(), nil
 }
 
 type livePerformanceSample struct {
@@ -126,7 +132,7 @@ type LivePerformance struct {
 
 func StartLivePerformance(replay *Replay, install string) (*LivePerformance, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	command, script, err := performanceCommand(ctx, replay.BeatmapPath, install, "-Live")
+	command, script, err := performanceCommand(ctx, replay, install, "-Live")
 	if err != nil {
 		cancel()
 		return nil, err

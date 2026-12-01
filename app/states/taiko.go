@@ -1,6 +1,7 @@
 package states
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"math"
@@ -9,12 +10,14 @@ import (
 	"github.com/wieku/danser-go/app/audio"
 	"github.com/wieku/danser-go/app/beatmap"
 	"github.com/wieku/danser-go/app/beatmap/objects"
+	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/skin"
 	"github.com/wieku/danser-go/app/utils"
 	"github.com/wieku/danser-go/framework/bass"
 	"github.com/wieku/danser-go/framework/files"
+	"github.com/wieku/danser-go/framework/frame"
 	"github.com/wieku/danser-go/framework/graphics/batch"
 	"github.com/wieku/danser-go/framework/graphics/font"
 	"github.com/wieku/danser-go/framework/graphics/shape"
@@ -26,6 +29,7 @@ type TaikoPlayer struct {
 	liveHeld                                            taiko.DrumAction
 	paused                                              bool
 	hudPerformance                                      taiko.Performance
+	officialPerformance                                 *lazer.Performance
 	livePerformance                                     *taiko.LivePerformance
 	hudRankedStatus                                     string
 	hudImages                                           map[string]*texture.TextureRegion
@@ -40,6 +44,8 @@ type TaikoPlayer struct {
 	replay                                              *taiko.Replay
 	sim                                                 *taiko.Simulation
 	track                                               *bass.TrackBass
+	clock                                               songClock
+	frameTime                                           frame.Counter
 	time, start, end                                    float64
 	started, finished                                   bool
 	lastPress                                           [4]float64
@@ -124,6 +130,19 @@ func NewTaikoPlayer(replay *taiko.Replay) (*TaikoPlayer, error) {
 			p.regularObjectCount++
 		}
 	}
+	request := lazer.PerformanceRequest{Mode: "taiko", Beatmap: replay.BeatmapPath, Mods: replay.Mods.Official}
+	if !replay.Live {
+		request.ReplayStatistics(replay.Header)
+	}
+	if perf, err := lazer.CalculatePerformance(context.Background(), settings.General.GetLazerInstallDir(), request); err == nil {
+		p.officialPerformance = &perf
+		log.Printf("osu!lazer taiko difficulty: %.6f stars; %.6f SS PP", perf.Stars, perf.MaxPP)
+		if perf.PP != nil {
+			log.Printf("osu!lazer taiko replay performance: %.6f PP", *perf.PP)
+		}
+	} else {
+		log.Println(err)
+	}
 	p.loadLazerSkin()
 	p.bindHUDAnimation()
 	pixel := texture.NewTextureSingle(1, 1, 0)
@@ -176,6 +195,12 @@ func NewTaikoPlayer(replay *taiko.Replay) (*TaikoPlayer, error) {
 		}
 		p.hitSounds[i] = info
 		p.scrollRates[i] = min(4, max(0.2, 400/point.GetBaseBeatLength()*point.GetRatioLazer()))
+		if replay.Mods.Easy {
+			p.scrollRates[i] *= 0.8
+		}
+		if replay.Mods.HardRock {
+			p.scrollRates[i] *= 1.4 * 4 / 3
+		}
 	}
 	for i := range p.lastPress {
 		p.lastPress[i] = math.Inf(-1)
@@ -202,6 +227,9 @@ func (p *TaikoPlayer) GetTimeOffset() float64  { return p.time - p.start }
 func (p *TaikoPlayer) GetRunningTime() float64 { return p.end - p.start }
 
 func (p *TaikoPlayer) Update(delta float64) bool {
+	if !settings.RECORD && delta > 0 {
+		p.frameTime.PutSample(delta)
+	}
 	if p.finished {
 		return true
 	}
@@ -216,7 +244,7 @@ func (p *TaikoPlayer) Update(delta float64) bool {
 	}
 	target := p.time + delta*settings.SPEED
 	if !settings.RECORD && p.track.GetState() == bass.MusicPlaying {
-		target = max(p.time, p.track.GetPosition()*1000)
+		target = p.clock.update(p.time, p.track.GetPosition()*1000, delta*settings.SPEED)
 	}
 	p.time = min(target, p.end)
 	p.sim.AdvanceTo(p.chartTime(), p.onInput)
@@ -242,11 +270,7 @@ func (p *TaikoPlayer) Update(delta float64) bool {
 }
 
 func (p *TaikoPlayer) chartTime() float64 {
-	offset := settings.LOCALOFFSET
-	if p.replay.Live {
-		offset += settings.Input.Taiko.Offset
-	}
-	return p.time - float64(offset)
+	return adjustedSongTime(p.time, settings.SPEED, settings.Input.Taiko.Offset, p.replay.Live)
 }
 
 func (p *TaikoPlayer) onInput(change taiko.ActionChange) {

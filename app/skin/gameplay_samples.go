@@ -3,6 +3,7 @@ package skin
 import (
 	"strconv"
 
+	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/framework/bass"
 	"github.com/wieku/danser-go/framework/files"
 )
@@ -72,16 +73,24 @@ func NewGameplaySampleResolver(beatmap, classic *files.FileMap) *GameplaySampleR
 	checkInit()
 
 	r := &GameplaySampleResolver{beatmap: newGameplaySampleSource("beatmap", beatmap)}
-	if CurrentSkin != defaultName && skinPathCache != nil {
+	if settings.Audio.UseSkinHitsounds && CurrentSkin != defaultName && skinPathCache != nil {
 		r.skins = append(r.skins, newGameplaySampleSource("skin", skinPathCache))
 	}
-	if FallbackSkin != CurrentSkin && FallbackSkin != defaultName && fallbackPathCache != nil {
+	if settings.Audio.UseSkinHitsounds && FallbackSkin != CurrentSkin && FallbackSkin != defaultName && fallbackPathCache != nil {
 		r.skins = append(r.skins, newGameplaySampleSource("fallback skin", fallbackPathCache))
 	}
 	if classic != nil {
 		r.skins = append(r.skins, newGameplaySampleSource("Classic", classic))
 	}
 	return r
+}
+
+// GetGameplaySample keeps stock gameplay audio available when skin samples are disabled.
+func GetGameplaySample(name string) *bass.Sample {
+	if settings.Audio.UseSkinHitsounds {
+		return GetSample(name)
+	}
+	return tryLoad(name, LOCAL)
 }
 
 func (r *GameplaySampleResolver) Find(s GameplaySample) (*bass.Sample, string) {

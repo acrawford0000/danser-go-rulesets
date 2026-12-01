@@ -5,7 +5,6 @@ import (
 	"math"
 	"strings"
 
-	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/skin"
@@ -55,6 +54,7 @@ func (p *TaikoPlayer) HandleKey(event gcontext.KeyEvent) bool {
 			if p.paused {
 				p.track.Pause()
 			} else {
+				p.clock = songClock{}
 				p.track.Resume()
 			}
 			return true
@@ -69,12 +69,8 @@ func (p *TaikoPlayer) HandleKey(event gcontext.KeyEvent) bool {
 	}
 	eventTime := p.chartTime()
 	if p.track.GetState() == bass.MusicPlaying {
-		now := sdl.TicksNS()
-		age := 0.0
-		if event.Timestamp > 0 && event.Timestamp <= now {
-			age = float64(now-event.Timestamp) / 1e6 * settings.SPEED
-		}
-		actual := p.track.GetPosition()*1000 - age - float64(settings.LOCALOFFSET+settings.Input.Taiko.Offset)
+		raw := p.clock.keyPosition(event, p.time, p.track.GetPosition()*1000, settings.SPEED)
+		actual := adjustedSongTime(raw, settings.SPEED, settings.Input.Taiko.Offset, true)
 		eventTime = max(eventTime, actual)
 	}
 	if event.Action == gcontext.Press && p.liveHeld&key == 0 {
@@ -95,6 +91,7 @@ func (p *TaikoPlayer) restartLive() {
 	p.track.Stop()
 	p.drums.Reset()
 	p.sim, p.time = sim, p.start
+	p.clock = songClock{}
 	p.hudRank = skin.LazerRank{}
 	p.bindHUDAnimation()
 	if p.livePerformance != nil {

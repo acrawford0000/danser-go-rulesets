@@ -179,7 +179,7 @@ func LoadPlayableBeatmaps(skipDatabaseCheck bool, importListener ImportListener)
 	seen := make(map[string]struct{}, len(allMaps))
 	maps := make([]*beatmap.BeatMap, 0, len(allMaps))
 	for _, b := range allMaps {
-		if b.Mode == 0 || b.Mode == beatmap.ModeTaiko {
+		if b.Mode >= 0 && b.Mode <= beatmap.ModeMania {
 			key := strings.ToLower(b.MD5)
 			if _, duplicate := seen[key]; duplicate && key != "" {
 				continue
@@ -192,7 +192,7 @@ func LoadPlayableBeatmaps(skipDatabaseCheck bool, importListener ImportListener)
 	if err != nil {
 		log.Println("DatabaseManager:", err)
 	}
-	for _, mode := range []string{"osu", "taiko"} {
+	for _, mode := range []string{"osu", "taiko", "fruits", "mania"} {
 		for _, chart := range lib.Charts(mode) {
 			key := strings.ToLower(chart.MD5)
 			if _, duplicate := seen[key]; !duplicate {

@@ -311,7 +311,7 @@ func (slider *Slider) PositionAt(time float64) vector.Vector2f {
 }
 
 func (slider *Slider) PositionAtLazer(time float64) vector.Vector2f {
-	if slider.IsRetarded() {
+	if slider.spanDuration <= 0 || slider.EndTimeLazer <= slider.StartTime {
 		return slider.StartPosRaw
 	}
 
@@ -329,6 +329,15 @@ func (slider *Slider) PositionAtLazer(time float64) vector.Vector2f {
 
 func (slider *Slider) GetStackedPositionAtModLazer(time float64, diff *difficulty.Difficulty) vector.Vector2f {
 	return ModifyPosition(slider.HitObject, slider.PositionAtLazer(time), diff)
+}
+
+func (slider *Slider) EdgeHitSound(index int) audio.HitSound {
+	info := slider.BasicHitSound
+	if index < 0 || index >= len(slider.samples) {
+		return audio.HitSound{Sample: slider.baseSample, Info: info}
+	}
+	info.SampleSet, info.AdditionSet = slider.sampleSets[index], slider.additionSets[index]
+	return audio.HitSound{Sample: slider.samples[index], Info: info}
 }
 
 func (slider *Slider) GetAsDummyCircles() []IHitObject {

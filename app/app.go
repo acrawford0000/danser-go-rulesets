@@ -26,6 +26,8 @@ import (
 	"github.com/wieku/danser-go/app/database"
 	"github.com/wieku/danser-go/app/discord"
 	"github.com/wieku/danser-go/app/ffmpeg"
+	"github.com/wieku/danser-go/app/rulesets/keysfruit"
+	"github.com/wieku/danser-go/app/rulesets/playmods"
 	"github.com/wieku/danser-go/app/rulesets/taiko"
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/states"
@@ -138,8 +140,10 @@ func run() {
 		replay := flag.String("replay", "", replayDesc)
 		flag.StringVar(replay, "r", "", replayDesc+shorthand)
 		flag.BoolVar(&inspectionOnly, "inspect-taiko", false, "Inspect a native Taiko replay and its beatmap without starting playback")
-		beatmapFile := flag.String("beatmap-file", "", "Open a native Taiko .osu file for -play or use it with a Taiko replay")
+		beatmapFile := flag.String("beatmap-file", "", "Open a native Taiko, Mania or Catch .osu file")
 		lazerTaiko := flag.String("lazer-taiko", "", "Play a native Taiko beatmap from the osu!lazer library by MD5")
+		lazerChart := flag.String("lazer-chart", "", "Open a chart from the osu!lazer library by MD5")
+		ruleset := flag.String("ruleset", "taiko", "Ruleset for native charts: taiko, mania, or catch")
 
 		skin := flag.String("skin", "", "Select a skin folder or .osk archive temporarily")
 
@@ -210,9 +214,14 @@ func run() {
 			panic("Incompatible flags selected: -ss, -record")
 		}
 
-		modsParsed := difficulty2.ParseMods(*mods)
+		if len(*mods)%2 != 0 {
+			panic("-mods expects two-letter mod acronyms")
+		}
+		modsParsed := difficulty2.ParseMods(strings.ToUpper(*mods))
 		var modsNew []rplpa.ModInfo = nil
 		var taikoReplay *taiko.Replay
+		var otherSession *keysfruit.Session
+		var nativeHeader *rplpa.Replay
 
 		if *replay != "" {
 			bytes, err := ioutil.ReadFile(*replay)
@@ -231,8 +240,11 @@ func run() {
 					panic(err)
 				}
 			}
-			if rp.PlayMode != 0 && taikoReplay == nil {
-				panic("Modes other than osu!standard are not supported")
+			if rp.PlayMode > beatmap.ModeMania {
+				panic("Unknown replay ruleset")
+			}
+			if rp.PlayMode != 0 {
+				nativeHeader = rp
 			}
 
 			if rp.ReplayData == nil || len(rp.ReplayData) < 2 {
@@ -262,7 +274,7 @@ func run() {
 			*knockout = true
 			settings.REPLAY = *replay
 		}
-		if *lazerTaiko != "" && (!*play || *beatmapFile != "" || *replay != "") {
+		if *lazerTaiko != "" && (!*play || *beatmapFile != "" || *replay != "" || *lazerChart != "") {
 			panic("-lazer-taiko requires -play and cannot be combined with -replay or -beatmap-file")
 		}
 		if *lazerTaiko != "" {
@@ -274,20 +286,13 @@ func run() {
 			if err != nil {
 				panic(err)
 			}
-		} else if *play && *beatmapFile != "" {
+		} else if *play && *beatmapFile != "" && beatmap.RulesetID(*ruleset) == beatmap.ModeTaiko {
 			var loadErr error
 			taikoReplay, loadErr = taiko.LoadLive(*beatmapFile)
 			if loadErr != nil {
 				panic(loadErr)
 			}
 		}
-		if *beatmapFile != "" && taikoReplay == nil {
-			panic("-beatmap-file requires -play or a Taiko replay")
-		}
-		if taikoReplay != nil && (*mods != "" || *mods2 != "") {
-			panic("Taiko currently supports No Mod")
-		}
-
 		if *mods2 != "" {
 			var mods2I []rplpa.ModInfo
 
@@ -298,19 +303,69 @@ func run() {
 			modsNew = mods2I
 		}
 
+		var nativeMode int64
+		switch {
+		case nativeHeader != nil:
+			nativeMode = int64(nativeHeader.PlayMode)
+			if *mods != "" || *mods2 != "" {
+				panic("Native replay mods are taken from the replay")
+			}
+		case taikoReplay != nil:
+			nativeMode = beatmap.ModeTaiko
+		case *beatmapFile != "" || *lazerChart != "":
+			nativeMode = beatmap.RulesetID(*ruleset)
+			if nativeMode != beatmap.ModeMania && nativeMode != beatmap.ModeCatch {
+				panic("Use -ruleset mania or catch with -beatmap-file or -lazer-chart")
+			}
+			if !*play || *replay != "" || *beatmapFile != "" && *lazerChart != "" {
+				panic("Choose one native chart with -play, or select a native replay")
+			}
+		}
+		if nativeMode != 0 {
+			var list []rplpa.ModInfo
+			switch {
+			case nativeHeader != nil:
+				list = playmods.ReplayList(nativeHeader)
+			case *mods2 != "":
+				list = modsNew
+			default:
+				for raw := strings.ToUpper(*mods); raw != ""; raw = raw[2:] {
+					list = append(list, rplpa.ModInfo{Acronym: raw[:2]})
+				}
+			}
+			fixedMods, err := playmods.Parse(nativeMode, list)
+			if err != nil {
+				panic(err)
+			}
+			*speed *= fixedMods.Rate
+			*pitch *= fixedMods.Pitch
+			if taikoReplay != nil {
+				taikoReplay.ApplyMods(fixedMods)
+			} else {
+				hash := *lazerChart
+				if nativeHeader != nil {
+					hash = nativeHeader.BeatmapMD5
+				}
+				otherSession, err = openKeysFruit(nativeMode, *beatmapFile, hash, *settingsVersion, nativeHeader, fixedMods)
+				if err != nil {
+					panic(err)
+				}
+			}
+		}
+
 		if modsNew != nil {
 			tempDiff := difficulty2.NewDifficulty(1, 1, 1, 1)
 			tempDiff.SetMods2(modsNew)
 			modsParsed = tempDiff.Mods
 		}
 
-		if incompatibleMods := modsParsed.GetIncompatibleCombo(); incompatibleMods != difficulty2.None {
+		if incompatibleMods := modsParsed.GetIncompatibleCombo(); nativeMode == 0 && incompatibleMods != difficulty2.None {
 			panic(fmt.Errorf("Incompatible mods selected: %s", strings.Join(incompatibleMods.StringFull(), ", ")))
 		}
 
 		closeAfterSettingsLoad := false
 
-		if taikoReplay == nil && (*md5+*artist+*title+*difficulty+*creator) == "" && *id < 0 {
+		if nativeMode == 0 && (*md5+*artist+*title+*difficulty+*creator) == "" && *id < 0 {
 			log.Println("No beatmap specified, closing...")
 			closeAfterSettingsLoad = true
 		}
@@ -351,6 +406,8 @@ func run() {
 
 		if taikoReplay != nil {
 			beatMap = taikoReplay.Map.Metadata
+		} else if otherSession != nil {
+			beatMap = otherSession.Chart.Metadata
 		} else if !closeAfterSettingsLoad {
 			err := database.Init()
 			if err != nil {
@@ -542,8 +599,12 @@ func run() {
 		lastVSync = true
 
 		bass.Init(settings.RECORD)
-		if taikoReplay != nil {
-			player, err = states.NewTaikoPlayer(taikoReplay)
+		if taikoReplay != nil || otherSession != nil {
+			if taikoReplay != nil {
+				player, err = states.NewTaikoPlayer(taikoReplay)
+			} else {
+				player, err = states.NewKeysFruitPlayer(otherSession)
+			}
 			if err != nil {
 				panic(err)
 			}
@@ -795,18 +856,18 @@ func mainLoopSS() {
 }
 
 func mainLoopNormal() {
-	preview, _ := player.(*states.TaikoPlayer)
-	if preview != nil {
-		defer preview.Dispose()
-	}
+	nativePlayer, _ := player.(interface {
+		states.State
+		Update(float64) bool
+		HandleKey(gcontext.KeyEvent) bool
+	})
 	lastFrameTime := qpc.GetMilliTimeF()
-	taikoPlayer, _ := player.(*states.TaikoPlayer)
-	if taikoPlayer != nil {
-		defer taikoPlayer.Dispose()
+	if nativePlayer != nil {
+		defer nativePlayer.Dispose()
 	}
 	goroutines.CallMain(func() {
 		gcontext.RegisterListener(func(event gcontext.KeyEvent) {
-			if taikoPlayer != nil && taikoPlayer.HandleKey(event) {
+			if nativePlayer != nil && nativePlayer.HandleKey(event) {
 				return
 			}
 			if event.Action == gcontext.Press {
@@ -857,13 +918,9 @@ func mainLoopNormal() {
 
 		profiler.EndGroup()
 
-		if preview != nil || taikoPlayer != nil {
+		if nativePlayer != nil {
 			now := qpc.GetMilliTimeF()
-			if taikoPlayer != nil {
-				taikoPlayer.Update(now - lastFrameTime)
-			} else {
-				preview.Update(now - lastFrameTime)
-			}
+			nativePlayer.Update(now - lastFrameTime)
 			lastFrameTime = now
 		}
 		pushFrame()

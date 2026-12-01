@@ -115,7 +115,9 @@ func (m *timePopup) drawTimeMenu() {
 		start.value = end.value - 1
 	}
 
-	m.drawStrainGraph()
+	if m.bld.nativeRuleset() == 0 {
+		m.drawStrainGraph()
+	}
 
 	sliderIntReset("Audio offset", &m.bld.offset, -300, 300, "%dms")
 }
@@ -164,6 +166,9 @@ func (m *timePopup) drawStrainGraph() {
 		redraw := false
 
 		if m.fbo == nil || m.fbo.GetWidth() != sWidth || m.fbo.GetHeight() != sHeight {
+			if m.fbo != nil {
+				m.fbo.Dispose()
+			}
 			m.fbo = buffer.NewFrame(sWidth, sHeight, false, false)
 			redraw = true
 		}

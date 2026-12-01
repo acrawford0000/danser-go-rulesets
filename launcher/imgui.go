@@ -7,6 +7,7 @@ package launcher
 import "C"
 import (
 	"log"
+	"math"
 	"runtime"
 	"unsafe"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/go-gl/gl/v3.3-core/gl"
 	"github.com/go-gl/mathgl/mgl32"
 
-	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/framework/assets"
 	"github.com/wieku/danser-go/framework/graphics/attribute"
 	"github.com/wieku/danser-go/framework/graphics/blend"
@@ -434,22 +434,23 @@ func sdlUpdateKeyModifiers(mods sdl.Keymod) {
 
 var lastTime float64
 
-func Begin() {
+func beginImgui(width, height, pixelWidth, pixelHeight int) {
 	sliderSledLastFrame = sliderSledThisFrame
 	sliderSledThisFrame = false
 
-	x, y := gcontext.GetCursorPosition()
+	buttons, x, y := sdl.GetMouseState()
+	left := buttons&(1<<(sdl.BUTTON_LEFT-1)) != 0
+	right := buttons&(1<<(sdl.BUTTON_RIGHT-1)) != 0
+	if gcontext.IsHovered() || gcontext.IsFocused() && (left || right) {
+		ImIO.AddMousePosEvent(x, y)
+	} else {
+		ImIO.AddMousePosEvent(-math.MaxFloat32, -math.MaxFloat32)
+	}
+	ImIO.AddMouseButtonEvent(0, left)
+	ImIO.AddMouseButtonEvent(1, right)
 
-	w, h := int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()) //input.Win.GetFramebufferSize()
-	_, h1 := gcontext.GetFramebufferSize()
-
-	scaling := float32(h1) / float32(h)
-
-	ImIO.AddMousePosEvent(x/scaling, y/scaling)
-	ImIO.AddMouseButtonEvent(0, gcontext.GetLeftClick())
-	ImIO.AddMouseButtonEvent(1, gcontext.GetRightClick())
-
-	ImIO.SetDisplaySize(imgui.Vec2{X: float32(w), Y: float32(h)})
+	ImIO.SetDisplaySize(vec2(float32(width), float32(height)))
+	ImIO.SetDisplayFramebufferScale(vec2(float32(pixelWidth)/float32(width), float32(pixelHeight)/float32(height)))
 
 	time := qpc.GetMilliTimeF() / 1000
 
@@ -482,20 +483,20 @@ func Begin() {
 	imgui.NewFrame()
 }
 
-func DrawImgui() {
+func drawImguiFrame(pixelWidth, pixelHeight int) {
 	imgui.Render()
 
 	drawData := imgui.CurrentDrawData()
+	lists := drawData.CommandLists()
 
-	if len(drawData.CommandLists()) == 0 {
+	if len(lists) == 0 {
 		return
 	}
 
 	rShader.Bind()
 
-	w, h := int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()) //input.Win.GetFramebufferSize()
-
-	rShader.SetUniform("proj", mgl32.Ortho(0, float32(w), float32(h), 0, -1, 1))
+	origin, size, scale := drawData.DisplayPos(), drawData.DisplaySize(), drawData.FramebufferScale()
+	rShader.SetUniform("proj", mgl32.Ortho(origin.X, origin.X+size.X, origin.Y+size.Y, origin.Y, -1, 1))
 
 	imTextures := drawData.Textures()
 	if imTextures.Size() > 0 {
@@ -517,11 +518,7 @@ func DrawImgui() {
 	blend.Enable()
 	blend.SetFunction(blend.SrcAlpha, blend.OneMinusSrcAlpha)
 
-	_, h1 := gcontext.GetFramebufferSize()
-
-	scaling := float32(h1) / float32(h)
-
-	for _, list := range drawData.CommandLists() {
+	for _, list := range lists {
 		vertexBuffer, vertexBufferSize := list.GetVertexBuffer()
 		vertexBufferSize /= 4 // convert size in bytes to size in float32
 
@@ -544,6 +541,11 @@ func DrawImgui() {
 			if cmd.HasUserCallback() {
 				cmd.CallUserCallback(list)
 			} else {
+				x, y, width, height := imguiScissor(cmd.ClipRect(), origin, scale, pixelWidth, pixelHeight)
+				if width <= 0 || height <= 0 {
+					continue
+				}
+
 				cId := cmd.TexID()
 				if cId != lastBound {
 					gl.BindTextureUnit(0, uint32(cId))
@@ -551,13 +553,7 @@ func DrawImgui() {
 					lastBound = cId
 				}
 
-				clipRect := cmd.ClipRect() //.Times(scaling)
-				clipRect.X *= scaling
-				clipRect.Y *= scaling
-				clipRect.Z *= scaling
-				clipRect.W *= scaling
-
-				viewport.PushScissorPos(int(clipRect.X), int(float32(h1)-clipRect.W), int(clipRect.Z-clipRect.X), int(clipRect.W-clipRect.Y))
+				viewport.PushScissorPos(x, y, width, height)
 
 				ibo.DrawPart(int(cmd.IdxOffset()), int(cmd.ElemCount()))
 
@@ -571,6 +567,14 @@ func DrawImgui() {
 	ibo.Unbind()
 	vao.Unbind()
 	rShader.Unbind()
+}
+
+func imguiScissor(rect imgui.Vec4, origin, scale imgui.Vec2, pixelWidth, pixelHeight int) (x, y, width, height int) {
+	left := int(max(0, (rect.X-origin.X)*scale.X))
+	top := int(max(0, (rect.Y-origin.Y)*scale.Y))
+	right := int(min(float32(pixelWidth), (rect.Z-origin.X)*scale.X))
+	bottom := int(min(float32(pixelHeight), (rect.W-origin.Y)*scale.Y))
+	return left, pixelHeight - bottom, right - left, bottom - top
 }
 
 var textures = make(map[uint32]*texture.TextureSingle)

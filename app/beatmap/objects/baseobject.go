@@ -58,5 +58,8 @@ func ParseHitSoundInfo(value string) (info audio.HitSoundInfo) {
 		volume, _ := strconv.Atoi(extras[3])
 		info.CustomVolume = float64(volume) / 100.0
 	}
+	if len(extras) > 4 {
+		info.Filename = strings.TrimSpace(extras[4])
+	}
 	return info
 }

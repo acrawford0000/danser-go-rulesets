@@ -83,7 +83,10 @@ func parseDifficulty(line []string, beatMap *BeatMap) {
 		beatMap.ARSpecified = true
 	case "CircleSize":
 		parsed, _ := strconv.ParseFloat(line[1], 64)
-		beatMap.Diff.SetCS(mutils.Clamp(parsed, 0, 10))
+		if beatMap.Mode != ModeMania {
+			parsed = mutils.Clamp(parsed, 0, 10)
+		}
+		beatMap.Diff.SetCS(parsed)
 	case "SliderTickRate":
 		beatMap.Timings.TickRate, _ = strconv.ParseFloat(line[1], 64)
 	case "HPDrainRate":

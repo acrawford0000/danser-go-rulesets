@@ -1,13 +1,11 @@
 package lazer
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -80,23 +78,10 @@ func Open(data, install string) (*Library, error) {
 		libraryCache.modified.Equal(info.ModTime()) && libraryCache.size == info.Size() {
 		return libraryCache.value, nil
 	}
-	if _, err := bridgePath(); err != nil {
-		return nil, err
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, workerFlag, install, db)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	dataJSON, err := cmd.Output()
+	dataJSON, err := workerOutput(ctx, install, db)
 	if err != nil {
-		if stderr.Len() > 0 {
-			return nil, fmt.Errorf("read osu!lazer library: %s", strings.TrimSpace(stderr.String()))
-		}
 		return nil, fmt.Errorf("read osu!lazer library: %w", err)
 	}
 	var lib Library

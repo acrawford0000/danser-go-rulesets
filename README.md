@@ -28,7 +28,13 @@ As danser is in development phase, some things may break. If that happens please
 
 ### osu!lazer library on Windows
 
-Danser detects the default osu!lazer library and follows a moved library configured by lazer. To choose it manually, set **General → osu!lazer folder** to the folder containing `client.realm`. The osu!stable paths are optional. Imported beatmaps, skin entries, and local replays are available directly from lazer. Use **Play osu!taiko → Select Taiko map** for native No Mod charts and **Replay → Lazer replays** for local play history. The Windows package includes the library reader and uses the runtime supplied by osu!lazer.
+Danser detects the default osu!lazer library and follows a moved library configured by lazer. To choose it manually, set **General → osu!lazer folder** to the folder containing `client.realm`. The osu!stable paths are optional. Imported beatmaps, skin entries, and local replays are available directly from lazer. The Windows package includes the library reader and uses the runtime supplied by osu!lazer.
+
+Choose **Play osu!taiko**, **Play osu!mania**, or **Play osu!catch** to select a chart for that ruleset. Set keys and gameplay calibration under **Input**. Mania and Catch pause with **F10**. The **Mods** dialog lists the implemented mods for the selected mode. Choose **Watch a replay → Lazer replays** for local play history. **Audio → Use skin hitsounds** applies to all four modes on the next launch.
+
+Drag the launcher's window borders to resize it. Danser remembers the last normal window size when you close the launcher. The launcher saves gameplay **Fullscreen** per profile. Adjust its resolution under **Edit → Graphics**. Recording resolution is configured separately. On Windows, Danser uses the installed osu!lazer rulesets to calculate stars and replay PP for Mania, Catch, and Taiko. Mania and Catch can also calculate result PP after a full live play.
+
+See [the ruleset plan](RULESET-PLAN.md) for references and remaining parity work.
 
 Danser groups duplicate beatmap entries by the chart MD5. The stable entry takes precedence when an identical chart is in both libraries. Revisions with different MD5 values stay available. Danser reads the original filename mappings from Realm and opens the SHA-256 files in place. [osu!lazer storage reference](https://github.com/ppy/osu/wiki/User-file-storage)
 

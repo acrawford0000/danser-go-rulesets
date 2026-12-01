@@ -11,6 +11,7 @@ func initAudio() *audio {
 		OnlineOffset:               false,
 		HitsoundPositionMultiplier: 1.0,
 		IgnoreBeatmapSamples:       false,
+		UseSkinHitsounds:           true,
 		IgnoreBeatmapSampleVolume:  false,
 		PlayNightcoreSamples:       true,
 		BeatScale:                  1.2,
@@ -31,7 +32,8 @@ type audio struct {
 	Offset                     int64   `min:"-300" max:"300" format:"%dms" label:"Universal Offset"`
 	OnlineOffset               bool    `label:"Apply online offset (needs API access)"`
 	HitsoundPositionMultiplier float64
-	IgnoreBeatmapSamples       bool        `label:"Ignore beatmap hitsounds"`       //= false
+	IgnoreBeatmapSamples       bool        `label:"Ignore beatmap hitsounds"` //= false
+	UseSkinHitsounds           bool        `label:"Use skin hitsounds" liveedit:"false"`
 	IgnoreBeatmapSampleVolume  bool        `label:"Ignore hitsound volume changes"` //= false
 	PlayNightcoreSamples       bool        `label:"Play nightcore beats" liveedit:"false"`
 	BeatScale                  float64     `min:"1.0" max:"2.0"`

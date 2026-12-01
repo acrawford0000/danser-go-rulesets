@@ -99,28 +99,34 @@ type Simulation struct {
 	onHUD                               func(float64, Summary, DrumAction)
 	maxComboValue, comboValue           float64
 	regularNotes, bonusScore            int
+	scoreMultiplier                     float64
 	summary                             Summary
 }
 
 // NewSimulation uses native Taiko hit windows and lazer judgement handling.
 // The replay clock is evaluated in map milliseconds, independent of render FPS.
 func NewSimulation(replay *Replay) (*Simulation, error) {
-	if replay.Header.Mods != 0 || (replay.Header.ScoreInfo != nil && len(replay.Header.ScoreInfo.Mods) != 0) {
-		return nil, fmt.Errorf("Taiko playback currently supports No Mod replays")
-	}
 	if replay.Header.OsuVersion < 30000000 {
 		return nil, fmt.Errorf("Taiko playback currently supports osu!lazer exports; stable replay inspection is available with -inspect-taiko")
 	}
 	od := replay.Map.Metadata.Diff.GetBaseOD()
+	hp := replay.Map.Metadata.Diff.GetBaseHP()
+	if replay.Mods.Easy {
+		od, hp = od*0.5, hp*0.5
+	}
+	if replay.Mods.HardRock {
+		od, hp = min(10, od*1.4), min(10, hp*1.4)
+	}
 	if math.IsNaN(od) {
 		return nil, fmt.Errorf("Taiko beatmap has invalid overall difficulty")
 	}
 	s := &Simulation{
 		replay: replay, states: make([]NoteState, len(replay.Map.Notes)),
 		strongNote: -1, lastPrimaryTime: math.Inf(-1),
-		greatWindow: math.Floor(difficulty.DifficultyRate(od, 50, 35, 20)) - 0.5,
-		okWindow:    math.Floor(difficulty.DifficultyRate(od, 120, 80, 50)) - 0.5,
-		missWindow:  math.Floor(difficulty.DifficultyRate(od, 135, 95, 70)) - 0.5,
+		greatWindow:     math.Floor(difficulty.DifficultyRate(od, 50, 35, 20)) - 0.5,
+		okWindow:        math.Floor(difficulty.DifficultyRate(od, 120, 80, 50)) - 0.5,
+		missWindow:      math.Floor(difficulty.DifficultyRate(od, 135, 95, 70)) - 0.5,
+		scoreMultiplier: taikoScoreMultiplier(replay.Mods.Rate, replay.Mods.Easy, replay.Mods.HardRock),
 	}
 	for i, note := range replay.Map.Notes {
 		end := note.EndTime
@@ -147,7 +153,6 @@ func NewSimulation(replay *Replay) (*Simulation, error) {
 		s.deadlines = append(s.deadlines, deadline{end, i})
 	}
 	slices.SortStableFunc(s.deadlines, func(a, b deadline) int { return cmp.Compare(a.time, b.time) })
-	hp := replay.Map.Metadata.Diff.GetHP()
 	s.healthGain = 1 / (3 * float64(max(1, s.regularNotes)) * difficulty.DifficultyRate(hp, 0.5, 0.75, 0.98))
 	s.healthLoss = difficulty.DifficultyRate(hp, 0.0018, 0.0075, 0.012)
 	if s.regularNotes == 0 {
@@ -158,17 +163,37 @@ func NewSimulation(replay *Replay) (*Simulation, error) {
 
 func (s *Simulation) Summary() Summary {
 	summary := s.summary
+	points := float64(s.bonusScore)
 	if s.regularNotes > 0 {
 		judged := summary.Great + summary.OK + summary.Miss
 		comboProgress := s.comboValue / s.maxComboValue
 		accuracyProgress := float64(judged) / float64(s.regularNotes)
-		summary.Score = int64(math.RoundToEven(250000*comboProgress + 750000*math.Pow(summary.Accuracy(), 3.6)*accuracyProgress))
+		points += 250000*comboProgress + 750000*math.Pow(summary.Accuracy(), 3.6)*accuracyProgress
 	}
-	summary.Score += int64(s.bonusScore)
+	summary.Score = int64(math.RoundToEven(points * s.scoreMultiplier))
 	if s.timingCount > 0 {
 		summary.UnstableRate = 10 * math.Sqrt(max(0, s.offsetSquaredError)/float64(s.timingCount))
 	}
 	return summary
+}
+
+func taikoScoreMultiplier(rate float64, easy, hardRock bool) float64 {
+	mult := 1.0
+	if easy {
+		mult *= 0.5
+	}
+	if hardRock {
+		mult *= 1.06
+	}
+	if rate > 0 && rate != 1 {
+		value := math.Trunc(rate*10)/10 - 1
+		if rate >= 1 {
+			mult *= 1 + value/5
+		} else {
+			mult *= 0.6 + value
+		}
+	}
+	return mult
 }
 func (s *Simulation) Note(index int) NoteState { return s.states[index] }
 func (s *Simulation) TimingHits() []TimingHit {
