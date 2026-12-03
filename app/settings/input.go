@@ -20,7 +20,8 @@ func initInput() *input {
 			NineKeys: "A, S, D, F, SPACE, J, K, L, ;", TenKeys: "A, S, D, F, G, H, J, K, L, ;",
 			ScrollSpeed: 1,
 		},
-		Catch: &catchInput{Left: "LEFT", Right: "RIGHT", Dash: "LSHIFT"},
+		Catch:  &catchInput{Left: "LEFT", Right: "RIGHT", Dash: "LSHIFT"},
+		Replay: &replayInput{PlayPause: "SPACE", PreviousBeat: "LEFT", NextBeat: "RIGHT"},
 	}
 }
 
@@ -36,6 +37,13 @@ type input struct {
 	Taiko                *taikoInput
 	Mania                *maniaInput
 	Catch                *catchInput
+	Replay               *replayInput `label:"Replay controls"`
+}
+
+type replayInput struct {
+	PlayPause    string `key:"true" label:"Play / pause"`
+	PreviousBeat string `key:"true" label:"One beat backward"`
+	NextBeat     string `key:"true" label:"One beat forward"`
 }
 
 type maniaInput struct {

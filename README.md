@@ -34,6 +34,8 @@ Select **Configure library** if Danser cannot find a playable library. Under **E
 
 Choose **Play osu!taiko**, **Play osu!mania**, or **Play osu!catch** to select a chart for that ruleset. Set keys and gameplay calibration under **Input**. Mania and Catch pause with **F10**. The **Mods** dialog lists the implemented mods for the selected mode. Choose **Watch a replay → Lazer replays** for local play history. **Audio → Use skin hitsounds** applies to all four modes on the next launch.
 
+When watching a single replay, open **Replay timeline** at the bottom left. Drag the playhead to jump anywhere in the replay, or scroll over the panel to move it in smaller increments. Red X markers show misses. In osu!taiko and osu!standard, the thick segment extends from the playhead to the last visible upcoming note. The default controls are **Space** to play or pause and **Left** or **Right** to jump to the previous or next beat on the map's timing grid. Change them in **Edit → Input → Replay controls**. The keys also work with the timeline minimized.
+
 Drag the launcher's window borders to resize it. Danser remembers the last normal window size when you close the launcher. The launcher saves gameplay **Fullscreen** per profile. Adjust its resolution under **Edit → Graphics**. Recording resolution is configured separately. On Windows, Danser uses the installed osu!lazer rulesets to calculate stars and replay PP for Mania, Catch, and Taiko. Mania and Catch can also calculate result PP after a full live play.
 
 See [the ruleset plan](RULESET-PLAN.md) for references and remaining parity work.

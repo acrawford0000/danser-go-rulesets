@@ -3,6 +3,7 @@ package osu
 import (
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -127,14 +128,28 @@ type OsuRuleSet struct {
 	endListener   endListener
 	failListener  failListener
 	clickListener clickListener
+	quietReplay   bool
 }
 
 func NewOsuRuleset(beatMap *beatmap.BeatMap, cursors []*graphics.Cursor, diffs []*difficulty.Difficulty) *OsuRuleSet {
+	return newOsuRuleset(beatMap, cursors, diffs, nil)
+}
+
+func (set *OsuRuleSet) RebuildReplay(beatMap *beatmap.BeatMap, cursors []*graphics.Cursor, diffs []*difficulty.Difficulty) *OsuRuleSet {
+	return newOsuRuleset(beatMap, cursors, diffs, maps.Clone(set.oppDiffs))
+}
+
+func (set *OsuRuleSet) SetQuietReplay(quiet bool) { set.quietReplay = quiet }
+
+func newOsuRuleset(beatMap *beatmap.BeatMap, cursors []*graphics.Cursor, diffs []*difficulty.Difficulty, attributes map[string][]api.Attributes) *OsuRuleSet {
 	log.Println("Creating osu! ruleset...")
 
 	ruleset := new(OsuRuleSet)
 	ruleset.beatMap = beatMap
-	ruleset.oppDiffs = make(map[string][]api.Attributes)
+	if attributes == nil {
+		attributes = make(map[string][]api.Attributes)
+	}
+	ruleset.oppDiffs = attributes
 
 	log.Println("Using pp calc version", performance.GetDifficultyCalculator().GetVersionMessage())
 
@@ -569,7 +584,7 @@ func (set *OsuRuleSet) SendResult(cursor *graphics.Cursor, judgementResult Judge
 		set.hitListener(cursor, judgementResult, *subSet.score)
 	}
 
-	if len(set.cursors) == 1 && judgementResult.HitResult != SliderFinish && !settings.RECORD {
+	if len(set.cursors) == 1 && judgementResult.HitResult != SliderFinish && !settings.RECORD && !set.quietReplay {
 		log.Println(fmt.Sprintf(
 			"Got: %3d, Combo: %4d, Max Combo: %4d, Score: %9d, Acc: %6.2f%%, 300: %4d, 100: %3d, 50: %2d, miss: %2d, from: %d, at: %d, pos: %.0fx%.0f, pp: %.2f",
 			judgementResult.HitResult.ScoreValueMod(subSet.player.diff.Mods),

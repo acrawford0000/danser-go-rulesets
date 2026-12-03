@@ -194,6 +194,14 @@ func loadSubFont(uPath, alias string) {
 }
 
 func NewScoreOverlay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor) *ScoreOverlay {
+	return newScoreOverlay(ruleset, cursor, nil)
+}
+
+func (overlay *ScoreOverlay) RebuildReplay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor) *ScoreOverlay {
+	return newScoreOverlay(ruleset, cursor, overlay)
+}
+
+func newScoreOverlay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor, previous *ScoreOverlay) *ScoreOverlay {
 	loadFonts()
 
 	overlay := new(ScoreOverlay)
@@ -227,7 +235,11 @@ func NewScoreOverlay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor) *ScoreOve
 
 	overlay.lazerScore = ruleset.GetBeatMap().Diff.CheckModActive(difficulty.Lazer)
 
-	overlay.strainGraph = play.NewStrainGraph(ruleset.GetBeatMap(), performance.GetDifficultyCalculator().CalculateStrainPeaks(ruleset.GetBeatMap(), ruleset.GetBeatMap().Diff), false, true)
+	if previous != nil {
+		overlay.strainGraph = previous.strainGraph
+	} else {
+		overlay.strainGraph = play.NewStrainGraph(ruleset.GetBeatMap(), performance.GetDifficultyCalculator().CalculateStrainPeaks(ruleset.GetBeatMap(), ruleset.GetBeatMap().Diff), false, true)
+	}
 
 	overlay.resultsFade = animation.NewGlider(0)
 
@@ -348,8 +360,13 @@ func NewScoreOverlay(ruleset *osu.OsuRuleSet, cursor *graphics.Cursor) *ScoreOve
 		overlay.flashlight = common.NewFlashlight(overlay.ruleset.GetBeatMap())
 	}
 
-	overlay.entry = play.NewScoreboard(overlay.ruleset.GetBeatMap(), ruleset.GetPlayerDifficulty(overlay.cursor).CheckModActive(difficulty.Lazer), overlay.cursor.ScoreID)
-	overlay.entry.AddPlayer(overlay.cursor.Name, overlay.cursor.IsAutoplay)
+	if previous != nil {
+		overlay.entry = previous.entry
+		overlay.entry.UpdatePlayer(0, 0)
+	} else {
+		overlay.entry = play.NewScoreboard(overlay.ruleset.GetBeatMap(), ruleset.GetPlayerDifficulty(overlay.cursor).CheckModActive(difficulty.Lazer), overlay.cursor.ScoreID)
+		overlay.entry.AddPlayer(overlay.cursor.Name, overlay.cursor.IsAutoplay)
+	}
 
 	overlay.initArrows()
 
@@ -563,7 +580,7 @@ func (overlay *ScoreOverlay) Update(time float64) {
 		if overlay.failed {
 			rank = "F"
 		}
-		overlay.lazerLayout.rank.Update(time, rank, time >= overlay.beatmapEnd, overlay.lazerLayout.assets, overlay.lazerLayout.rankAudible)
+		overlay.lazerLayout.rank.Update(time, rank, time >= overlay.beatmapEnd, overlay.lazerLayout.assets, overlay.lazerLayout.rankAudible && !overlay.audioDisabled)
 	}
 
 	if !overlay.notFirst && time > -settings.Playfield.LeadInHold*1000 {
@@ -1208,6 +1225,10 @@ func (overlay *ScoreOverlay) DisableAudioSubmission(b bool) {
 	overlay.audioDisabled = b
 
 	overlay.comboCounter.DisableAudioSubmission(b)
+}
+
+func (overlay *ScoreOverlay) UseReplayControls() {
+	overlay.skip = nil
 }
 
 func (overlay *ScoreOverlay) SetBeatmapEnd(end float64) {

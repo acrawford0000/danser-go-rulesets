@@ -225,7 +225,7 @@ func (p *KeysFruitPlayer) Draw(_ float64) {
 		}
 		p.font.DrawOrigin(p.batch, width-17, 46, vector.TopRight, 15, false, stats)
 	}
-	if p.paused {
+	if p.paused && p.session.Replay == nil {
 		p.font.DrawOrigin(p.batch, width/2, 555, vector.Centre, 22, false, "Paused · F10 to resume")
 	}
 	if p.finished && p.session.Replay == nil {

@@ -341,3 +341,18 @@ func (container *HitObjectContainer) Draw(batch *batch.QuadBatch, baseCamera mgl
 func (container *HitObjectContainer) GetNumProcessed() int {
 	return container.countProcessed
 }
+
+// LastVisibleHitCircle returns the latest upcoming hit circle or slider head
+// from the current render pass, or the current time when none are visible.
+func (container *HitObjectContainer) LastVisibleHitCircle(at float64) float64 {
+	latest := at
+	for _, proxy := range container.renderables {
+		if proxy.isSliderBody || proxy.depth <= latest {
+			continue
+		}
+		if note, ok := proxy.renderable.(interface{ HitCircleVisible() bool }); ok && note.HitCircleVisible() {
+			latest = proxy.depth
+		}
+	}
+	return latest
+}

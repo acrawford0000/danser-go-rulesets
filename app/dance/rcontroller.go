@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ type subControl struct {
 	replayIndex     int
 	replayTime      float64
 	frames          []*rplpa.ReplayData
+	originalFrames  []*rplpa.ReplayData
 	newHandling     bool
 	lastTime        int64
 	oldSpinners     bool
@@ -344,9 +346,34 @@ func loadFrames(subController *subControl, frames []*rplpa.ReplayData) {
 	log.Println(fmt.Sprintf("\tReplay duration: %dms", duration))
 
 	subController.frames = frames
+	subController.originalFrames = frames
 }
 
 func (controller *ReplayController) InitCursors() {
+	controller.initCursors(nil)
+}
+
+// Rebuild reuses the decoded input and difficulty data for the same chart.
+func (controller *ReplayController) Rebuild(beatMap *beatmap.BeatMap) *ReplayController {
+	next := &ReplayController{bMap: beatMap, replays: slices.Clone(controller.replays), lastTime: -200}
+	for i, old := range controller.controllers {
+		control := &subControl{
+			frames: old.originalFrames, originalFrames: old.originalFrames,
+			diff: old.diff.Clone(), newHandling: old.newHandling, oldSpinners: old.oldSpinners,
+			modifiedMods: old.modifiedMods,
+		}
+		if old.danceController != nil {
+			control.danceController = NewGenericController()
+			control.danceController.SetBeatMap(beatMap)
+		}
+		next.controllers = append(next.controllers, control)
+		next.replays[i].Accuracy, next.replays[i].Combo, next.replays[i].Grade = 1, 0, osu.NONE
+	}
+	next.initCursors(controller.ruleset)
+	return next
+}
+
+func (controller *ReplayController) initCursors(previous *osu.OsuRuleSet) {
 	var diffs []*difficulty.Difficulty
 
 	for i, c := range controller.controllers {
@@ -404,7 +431,11 @@ func (controller *ReplayController) InitCursors() {
 		diffs = append(diffs, c.diff)
 	}
 
-	controller.ruleset = osu.NewOsuRuleset(controller.bMap, controller.cursors, diffs)
+	if previous != nil {
+		controller.ruleset = previous.RebuildReplay(controller.bMap, controller.cursors, diffs)
+	} else {
+		controller.ruleset = osu.NewOsuRuleset(controller.bMap, controller.cursors, diffs)
+	}
 
 	for i, c := range controller.controllers {
 		if controller.replays[i].ModsV.Active(difficulty.Relax) {

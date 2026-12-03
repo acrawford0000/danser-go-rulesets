@@ -16,7 +16,7 @@ const (
 )
 
 type Event interface {
-	KeyEvent | CharEvent | ScrollEvent | CloseEvent | DropEvent
+	KeyEvent | CharEvent | ScrollEvent | MouseButtonEvent | CloseEvent | DropEvent
 }
 
 type CharEvent struct {
@@ -34,6 +34,12 @@ type KeyEvent struct {
 
 type ScrollEvent struct {
 	X, Y float32
+}
+
+type MouseButtonEvent struct {
+	X, Y   float32
+	Button uint8
+	Down   bool
 }
 
 type CloseEvent struct {
@@ -108,6 +114,9 @@ func HandleEvents() {
 				X: wEvent.X,
 				Y: wEvent.Y,
 			})
+		case sdl.EVENT_MOUSE_BUTTON_DOWN, sdl.EVENT_MOUSE_BUTTON_UP:
+			mouse := event.MouseButtonEvent()
+			callListeners(MouseButtonEvent{X: mouse.X, Y: mouse.Y, Button: mouse.Button, Down: mouse.Down})
 		case sdl.EVENT_QUIT, sdl.EVENT_WINDOW_CLOSE_REQUESTED:
 			SetShouldClose(true)
 			callListeners(CloseEvent{})

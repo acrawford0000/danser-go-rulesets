@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"path/filepath"
+	"slices"
 
 	"github.com/wieku/danser-go/app/audio"
 	"github.com/wieku/danser-go/app/beatmap"
@@ -74,6 +75,12 @@ type TaikoPlayer struct {
 	legacySkinVersion                                   float64
 	judgements                                          [4]*texture.TextureRegion
 	scrollRates                                         []float64
+	noteEndPrefix                                       []float64
+	minScrollRate                                       float64
+	replayPreview                                       *float64
+	replayVisibleEnd                                    float64
+	replayMisses                                        []float64
+	missesReady                                         bool
 }
 
 func NewTaikoPlayer(replay *taiko.Replay) (*TaikoPlayer, error) {
@@ -174,7 +181,12 @@ func NewTaikoPlayer(replay *taiko.Replay) (*TaikoPlayer, error) {
 	p.drums = audio.NewTaikoDrums(media)
 	p.hitSounds = make([]audio.HitSoundInfo, len(replay.Map.Notes))
 	p.scrollRates = make([]float64, len(replay.Map.Notes))
+	p.noteEndPrefix = make([]float64, len(replay.Map.Notes))
+	p.minScrollRate = math.Inf(1)
+	maxEnd := math.Inf(-1)
 	for i, note := range replay.Map.Notes {
+		maxEnd = max(maxEnd, note.EndTime)
+		p.noteEndPrefix[i] = maxEnd
 		point := metadata.Timings.GetPointAt(note.StartTime)
 		samplePoint := metadata.Timings.GetPointAt(note.StartTime + 6)
 		info := objects.ParseHitSoundInfo(note.HitSample)
@@ -201,6 +213,7 @@ func NewTaikoPlayer(replay *taiko.Replay) (*TaikoPlayer, error) {
 		if replay.Mods.HardRock {
 			p.scrollRates[i] *= 1.4 * 4 / 3
 		}
+		p.minScrollRate = min(p.minScrollRate, p.scrollRates[i])
 	}
 	for i := range p.lastPress {
 		p.lastPress[i] = math.Inf(-1)
@@ -267,6 +280,90 @@ func (p *TaikoPlayer) Update(delta float64) bool {
 		log.Printf("Replay totals: %d great, %d ok, %d miss, max combo %d, score %d", r.Count300, r.Count100, r.CountMiss, r.MaxCombo, r.Score)
 	}
 	return true
+}
+
+func (p *TaikoPlayer) ReplayBounds() (float64, float64) {
+	if p.replay.Live || settings.RECORD {
+		return 0, 0
+	}
+	return max(0, settings.START*1000), p.end
+}
+
+func (p *TaikoPlayer) ReplayPosition() float64 { return p.time }
+func (p *TaikoPlayer) ReplayPaused() bool      { return p.paused || p.finished }
+func (p *TaikoPlayer) ReplayTimings() *objects.Timings {
+	return p.replay.Map.Metadata.Timings
+}
+
+func (p *TaikoPlayer) ReplayTimingOffset() float64 { return float64(settings.LOCALOFFSET) }
+func (p *TaikoPlayer) ReplayVisibleEnd() float64   { return p.replayVisibleEnd }
+
+func (p *TaikoPlayer) SetReplayPaused(paused bool) {
+	p.paused = paused
+	if paused {
+		p.track.Pause()
+	} else if !p.finished {
+		if p.started {
+			startReplayAudio(p.track, p.time)
+			p.clock.seek(p.time)
+		}
+	}
+}
+
+func (p *TaikoPlayer) PreviewReplay(at *float64) { p.replayPreview = at }
+
+func (p *TaikoPlayer) ReplayMisses() []float64 {
+	if !p.missesReady {
+		p.missesReady = true
+		if sim, err := taiko.NewSimulation(p.replay); err == nil {
+			sim.AdvanceTo(math.Inf(1), nil)
+			for i, note := range p.replay.Map.Notes {
+				switch sim.Note(i).Result {
+				case taiko.Miss:
+					p.replayMisses = append(p.replayMisses, note.StartTime+float64(settings.LOCALOFFSET))
+				case taiko.SwellMiss:
+					p.replayMisses = append(p.replayMisses, note.EndTime+float64(settings.LOCALOFFSET))
+				}
+			}
+			slices.Sort(p.replayMisses)
+		}
+	}
+	return p.replayMisses
+}
+
+func (p *TaikoPlayer) SeekReplay(at float64) {
+	wasPaused := p.ReplayPaused()
+	p.track.Pause()
+	bass.StopLoops()
+	if !p.started || at < p.time {
+		sim, err := taiko.NewSimulation(p.replay)
+		if err != nil {
+			log.Println("Could not reset Taiko replay:", err)
+			return
+		}
+		p.sim = sim
+		for i := range p.lastPress {
+			p.lastPress[i] = math.Inf(-1)
+		}
+		clear(p.firstPress[:])
+		clear(p.pressCounts[:])
+		clear(p.recentClicks[:])
+		p.clicksSeen = 0
+		p.hudRank = skin.LazerRank{}
+		p.bindHUDAnimation()
+	}
+	p.time, p.started, p.paused, p.finished = at, true, wasPaused, false
+	p.sim.AdvanceTo(p.chartTime(), func(change taiko.ActionChange) {
+		p.trackInput(change)
+		p.sim.SampleNote(change.Time)
+	})
+	if p.hudRankShown {
+		p.hudRank.Update(p.chartTime(), p.sim.Summary().Rank(), p.chartTime() >= p.lastObjectEnd+150, p.hudAssets, false)
+	}
+	if !p.paused {
+		startReplayAudio(p.track, p.time)
+	}
+	p.clock.seek(p.time)
 }
 
 func (p *TaikoPlayer) chartTime() float64 {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/wieku/danser-go/app/audio"
+	"github.com/wieku/danser-go/app/beatmap/objects"
 	"github.com/wieku/danser-go/app/lazer"
 	"github.com/wieku/danser-go/app/rulesets/keysfruit"
 	"github.com/wieku/danser-go/app/settings"
@@ -45,6 +46,8 @@ type KeysFruitPlayer struct {
 	performanceAvailable      bool
 	performanceUpdate         <-chan lazer.Performance
 	cancelPerformance         context.CancelFunc
+	replayMisses              []float64
+	missesReady               bool
 }
 
 func NewKeysFruitPlayer(session *keysfruit.Session) (*KeysFruitPlayer, error) {
@@ -200,6 +203,75 @@ func (p *KeysFruitPlayer) Update(delta float64) bool {
 		}
 	}
 	return p.finished
+}
+
+func (p *KeysFruitPlayer) ReplayBounds() (float64, float64) {
+	if p.session.Replay == nil || settings.RECORD {
+		return 0, 0
+	}
+	return max(0, settings.START*1000), p.end
+}
+
+func (p *KeysFruitPlayer) ReplayPosition() float64 { return p.time }
+func (p *KeysFruitPlayer) ReplayPaused() bool      { return p.paused || p.finished }
+func (p *KeysFruitPlayer) ReplayTimings() *objects.Timings {
+	return p.session.Chart.Metadata.Timings
+}
+
+func (p *KeysFruitPlayer) ReplayTimingOffset() float64 { return float64(settings.LOCALOFFSET) }
+
+func (p *KeysFruitPlayer) ReplayMisses() []float64 {
+	if !p.missesReady {
+		p.missesReady = true
+		sim := keysfruit.NewSimulation(p.session, p.start)
+		last := 0.0
+		for _, object := range p.session.Chart.Objects {
+			last = max(last, object.End)
+		}
+		sim.Advance(last + 2000)
+		offset := float64(settings.LOCALOFFSET)
+		for i, object := range p.session.Chart.Objects {
+			if object.Kind == keysfruit.Banana {
+				continue
+			}
+			if sim.States[i].Head == keysfruit.Miss {
+				p.replayMisses = append(p.replayMisses, object.Time+offset)
+			}
+			if sim.States[i].Tail == keysfruit.Miss {
+				p.replayMisses = append(p.replayMisses, object.End+offset)
+			}
+		}
+		slices.Sort(p.replayMisses)
+	}
+	return p.replayMisses
+}
+
+func (p *KeysFruitPlayer) SetReplayPaused(paused bool) {
+	p.paused = paused
+	if paused {
+		p.track.Pause()
+	} else if p.started && !p.finished {
+		startReplayAudio(p.track, p.time)
+		p.clock.seek(p.time)
+	}
+}
+
+func (p *KeysFruitPlayer) SeekReplay(at float64) {
+	wasPaused := p.ReplayPaused()
+	p.track.Pause()
+	bass.StopLoops()
+	if !p.started || at < p.time {
+		p.sim = keysfruit.NewSimulation(p.session, at)
+		p.firstVisible = 0
+	}
+	p.time, p.started, p.paused, p.finished = at, true, wasPaused, false
+	p.sim.OnHit = nil
+	p.sim.Advance(p.chartTime())
+	p.sim.OnHit = p.playSample
+	if !p.paused {
+		startReplayAudio(p.track, p.time)
+	}
+	p.clock.seek(p.time)
 }
 
 func (p *KeysFruitPlayer) playSample(index int, tail bool) {

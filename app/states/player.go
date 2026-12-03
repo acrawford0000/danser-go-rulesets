@@ -76,6 +76,11 @@ type Player struct {
 	profilerU   *frame.Counter
 
 	onlineOffset float64
+	replayEnd    float64
+	replayPaused bool
+	replaySeek   bool
+	replayClock  songClock
+	replayMisses *standardMissScan
 
 	mainCamera   *camera2.Camera
 	objectCamera *camera2.Camera
@@ -143,13 +148,21 @@ type Player struct {
 }
 
 func NewPlayer(beatMap *beatmap.BeatMap) *Player {
+	return newPlayer(beatMap, nil)
+}
+
+func newPlayer(beatMap *beatmap.BeatMap, previous *Player) *Player {
 	player := new(Player)
 	player.mProfiler = frame.NewCounter()
 	player.mStats1 = new(runtime.MemStats)
 	player.mStats2 = new(runtime.MemStats)
 	player.mBuffer = make([]byte, 0, 256)
 
-	player.ftGraph = shape.NewSteppingGraph(1920-600-20, 1080-300-40, 600, 250, 6, 16.667, "ms")
+	if previous != nil {
+		player.ftGraph = previous.ftGraph
+	} else {
+		player.ftGraph = shape.NewSteppingGraph(1920-600-20, 1080-300-40, 600, 250, 6, 16.667, "ms")
+	}
 	player.ftGraph.SetLabel(0, "BG Tasks", color2.NewIA(0x00ff34ff))
 	player.ftGraph.SetLabel(1, "Input", color2.NewIA(0xffff00ff))
 	player.ftGraph.SetLabel(2, "Draw", color2.NewIA(0xbf6500ff))
@@ -157,11 +170,13 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 	player.ftGraph.SetLabel(4, "Sleep", color2.NewIA(0x5555bbff))
 	player.ftGraph.SetLabel(5, "Overhead", color2.NewIA(0xffffffff))
 
-	graphics.LoadTextures()
-
-	if settings.Graphics.Experimental.UsePersistentBuffers {
+	if previous != nil {
+		player.batch = previous.batch
+	} else if settings.Graphics.Experimental.UsePersistentBuffers {
+		graphics.LoadTextures()
 		player.batch = batch2.NewQuadBatchPersistent()
 	} else {
+		graphics.LoadTextures()
 		player.batch = batch2.NewQuadBatch()
 	}
 
@@ -173,26 +188,31 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 	player.mapFullName = fmt.Sprintf("%s - %s [%s]", beatMap.Artist, beatMap.Name, beatMap.Difficulty)
 	log.Println("Playing:", player.mapFullName)
 
-	var track *bass.TrackBass
-	if fPath, err2 := beatMap.GetAudioFile(); err2 == nil {
-		track = bass.NewTrack(fPath)
-	}
-
-	if track == nil {
-		log.Println("Failed to create music stream, creating a dummy stream...")
-
-		player.musicPlayer = bass.NewTrackVirtual(beatMap.HitObjects[len(beatMap.HitObjects)-1].GetEndTime()/1000 + 1)
+	if previous != nil {
+		player.musicPlayer, player.Epi, player.onlineOffset = previous.musicPlayer, previous.Epi, previous.onlineOffset
+		player.replayMisses = previous.replayMisses
 	} else {
-		log.Println("Audio track:", beatMap.Audio)
+		var track *bass.TrackBass
+		if fPath, err2 := beatMap.GetAudioFile(); err2 == nil {
+			track = bass.NewTrack(fPath)
+		}
 
-		player.musicPlayer = track
-	}
+		if track == nil {
+			log.Println("Failed to create music stream, creating a dummy stream...")
 
-	var err error
-	player.Epi, err = utils.LoadTextureToAtlas(graphics.Atlas, "assets/textures/warning.png")
+			player.musicPlayer = bass.NewTrackVirtual(beatMap.HitObjects[len(beatMap.HitObjects)-1].GetEndTime()/1000 + 1)
+		} else {
+			log.Println("Audio track:", beatMap.Audio)
 
-	if err != nil {
-		log.Println(err)
+			player.musicPlayer = track
+		}
+
+		var err error
+		player.Epi, err = utils.LoadTextureToAtlas(graphics.Atlas, "assets/textures/warning.png")
+
+		if err != nil {
+			log.Println(err)
+		}
 	}
 
 	settings.SKIP = settings.SKIP || settings.Gameplay.AlwaysSkipIntro
@@ -237,8 +257,13 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 		}
 	}
 
-	player.background = common.NewBackground(true)
-	player.background.SetBeatmap(beatMap, true, true)
+	if previous != nil {
+		player.background = previous.background
+		player.background.ResetStoryboard(beatMap)
+	} else {
+		player.background = common.NewBackground(true)
+		player.background.SetBeatmap(beatMap, true, true)
+	}
 
 	player.mainCamera = camera2.NewCamera()
 	player.mainCamera.SetOsuViewport(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()), settings.Playfield.Scale, true, settings.Playfield.OsuShift)
@@ -277,16 +302,26 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 		player.controller.InitCursors()
 		player.overlay = overlays.NewScoreOverlay(player.controller.(*dance.PlayerController).GetRuleset(), player.controller.GetCursors()[0])
 	} else if settings.KNOCKOUT {
-		controller := dance.NewReplayController()
-		player.controller = controller
-
-		player.controller.SetBeatMap(player.bMap)
-		player.controller.InitCursors()
+		if previous != nil {
+			player.controller = previous.controller.(*dance.ReplayController).Rebuild(player.bMap)
+		} else {
+			player.controller = dance.NewReplayController()
+			player.controller.SetBeatMap(player.bMap)
+			player.controller.InitCursors()
+		}
+		controller := player.controller.(*dance.ReplayController)
 
 		if settings.PLAYERS == 1 {
-			player.overlay = overlays.NewScoreOverlay(player.controller.(*dance.ReplayController).GetRuleset(), player.controller.GetCursors()[0])
+			if previous != nil {
+				player.overlay = previous.overlay.(*overlays.ScoreOverlay).RebuildReplay(controller.GetRuleset(), controller.GetCursors()[0])
+			} else {
+				player.overlay = overlays.NewScoreOverlay(controller.GetRuleset(), controller.GetCursors()[0])
+			}
+			if isStandardReplayWatch() {
+				player.overlay.(*overlays.ScoreOverlay).UseReplayControls()
+			}
 		} else {
-			player.overlay = overlays.NewKnockoutOverlay(controller.(*dance.ReplayController))
+			player.overlay = overlays.NewKnockoutOverlay(controller)
 		}
 	} else {
 		player.controller = dance.NewGenericController()
@@ -347,7 +382,7 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 
 	startOffset := 0.0
 
-	if max(0, skipTime) > 0.01 {
+	if max(0, skipTime) > 0.01 && previous == nil {
 		startOffset = skipTime
 		player.startPoint = max(0, startOffset)
 
@@ -451,6 +486,7 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 	}
 
 	player.MapEnd += 100
+	player.replayEnd = player.MapEnd
 
 	// See https://github.com/Wieku/danser-go/issues/121
 	player.musicPlayer.AddSilence(max(0, player.MapEnd/1000-player.musicPlayer.GetLength()))
@@ -503,10 +539,16 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 
 	player.profiler = frame.NewCounter()
 
-	player.bloomEffect = effects.NewBloomEffect(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
-	player.blur = effects.NewBlurEffect(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
+	if previous != nil {
+		player.bloomEffect, player.blur = previous.bloomEffect, previous.blur
+	} else {
+		player.bloomEffect = effects.NewBloomEffect(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
+		player.blur = effects.NewBlurEffect(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
+	}
 
-	player.background.Update(player.progressMsF, settings.Graphics.GetWidthF()/2, settings.Graphics.GetHeightF()/2)
+	if previous == nil {
+		player.background.Update(player.progressMsF, settings.Graphics.GetWidthF()/2, settings.Graphics.GetHeightF()/2)
+	}
 
 	player.profilerU = frame.NewCounter()
 
@@ -519,7 +561,7 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 		player.nightcore.SetMap(player.bMap, player.musicPlayer)
 	}
 
-	if settings.Audio.OnlineOffset { // Try to load online offset
+	if previous == nil && settings.Audio.OnlineOffset { // Try to load online offset
 		onlineBeatmap, err2 := osuapi.LookupBeatmap(beatMap.MD5)
 		if err2 != nil {
 			log.Println("Failed to load online offset:", err2.Error())
@@ -529,7 +571,7 @@ func NewPlayer(beatMap *beatmap.BeatMap) *Player {
 		}
 	}
 
-	if settings.RECORD {
+	if settings.RECORD || isStandardReplayWatch() {
 		return player
 	}
 
@@ -606,7 +648,7 @@ func (player *Player) trySetupFail() {
 
 		if ruleset != nil {
 			ruleset.SetFailListener(func(cursor *graphics.Cursor) {
-				if !settings.RECORD {
+				if !settings.RECORD && !player.replaySeek {
 					audio.PlayFailSound()
 				}
 
@@ -687,7 +729,7 @@ func (player *Player) GetRunningTime() float64 {
 func (player *Player) updateMain(delta float64) {
 	player.realTime += delta
 
-	if player.rawPositionF >= player.startPoint && !player.start {
+	if player.rawPositionF >= player.startPoint && !player.start && !player.replaySeek {
 		player.musicPlayer.Play()
 
 		if player.overlay != nil {
@@ -753,9 +795,13 @@ func (player *Player) updateMain(delta float64) {
 		if player.progressMsF < player.mapEndL {
 			player.controller.Update(player.progressMsF, delta)
 
-			if player.nightcore != nil {
+			if player.nightcore != nil && !player.replaySeek {
 				player.nightcore.Update(player.progressMsF)
 			}
+		} else if isStandardReplayWatch() {
+			// A sparse terminal replay frame can deliver the final misses
+			// after the chart's last hit window has elapsed.
+			player.controller.Update(player.progressMsF, delta)
 		} else if settings.Gameplay.ShowResultsScreen {
 			if player.overlay != nil {
 				player.overlay.DisableAudioSubmission(true)
@@ -1234,4 +1280,12 @@ func (player *Player) Show() {}
 
 func (player *Player) Hide() {}
 
-func (player *Player) Dispose() {}
+func (player *Player) Dispose() {
+	if isStandardReplayWatch() {
+		player.musicPlayer.Stop()
+		bass.StopLoops()
+		if sb := player.background.GetStoryboard(); sb != nil {
+			sb.StopThread()
+		}
+	}
+}

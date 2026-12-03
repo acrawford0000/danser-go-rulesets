@@ -783,7 +783,7 @@ func mainLoopRecord() {
 				ffmpeg.PreFrame()
 
 				viewport.Push(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
-				pushFrame()
+				pushFrame(nil)
 				viewport.Pop()
 
 				ffmpeg.MakeFrame()
@@ -842,7 +842,7 @@ func mainLoopSS() {
 				fbo.Bind()
 
 				viewport.Push(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
-				pushFrame()
+				pushFrame(nil)
 				viewport.Pop()
 
 				utils.MakeScreenshot(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()), output, false)
@@ -861,12 +861,32 @@ func mainLoopNormal() {
 		Update(float64) bool
 		HandleKey(gcontext.KeyEvent) bool
 	})
+	timeline := states.NewReplayTimeline(player)
+	watchPlayer, _ := player.(*states.Player)
 	lastFrameTime := qpc.GetMilliTimeF()
 	if nativePlayer != nil {
 		defer nativePlayer.Dispose()
+	} else if timeline != nil && watchPlayer != nil {
+		defer watchPlayer.Dispose()
 	}
 	goroutines.CallMain(func() {
+		if timeline != nil {
+			gcontext.RegisterListener(func(event gcontext.MouseButtonEvent) {
+				if event.Button == uint8(sdl.BUTTON_LEFT) {
+					x, y, width := replayCoordinates(event.X, event.Y)
+					timeline.MouseButton(x, y, width, event.Down)
+				}
+			})
+			gcontext.RegisterListener(func(event gcontext.ScrollEvent) {
+				_, x, y := sdl.GetMouseState()
+				_, yUI, _ := replayCoordinates(x, y)
+				timeline.Scroll(yUI, float64(event.Y-event.X))
+			})
+		}
 		gcontext.RegisterListener(func(event gcontext.KeyEvent) {
+			if timeline != nil && timeline.HandleKey(event) {
+				return
+			}
 			if nativePlayer != nil && nativePlayer.HandleKey(event) {
 				return
 			}
@@ -918,12 +938,24 @@ func mainLoopNormal() {
 
 		profiler.EndGroup()
 
-		if nativePlayer != nil {
-			now := qpc.GetMilliTimeF()
-			nativePlayer.Update(now - lastFrameTime)
+		resetFrame := false
+		if timeline != nil {
+			_, x, y := sdl.GetMouseState()
+			xUI, _, width := replayCoordinates(x, y)
+			timeline.UpdateInput(xUI, width, gcontext.GetLeftClick(), gcontext.IsFocused())
+			resetFrame = timeline.ApplyInput()
+		}
+		now := qpc.GetMilliTimeF()
+		if resetFrame {
 			lastFrameTime = now
 		}
-		pushFrame()
+		if nativePlayer != nil {
+			nativePlayer.Update(now - lastFrameTime)
+		} else if timeline != nil && watchPlayer != nil {
+			watchPlayer.UpdateReplayFrame(now - lastFrameTime)
+		}
+		lastFrameTime = now
+		pushFrame(timeline)
 
 		if scheduleScreenshot {
 			w, h := gcontext.GetFramebufferSize()
@@ -954,7 +986,13 @@ func mainLoopNormal() {
 	settings.CloseWatcher()
 }
 
-func pushFrame() {
+func replayCoordinates(x, y float32) (float64, float64, float64) {
+	w, h := gcontext.GetFramebufferSize()
+	width := 720 * settings.Graphics.GetAspectRatio()
+	return float64(x) * width / float64(max(1, w)), float64(y) * 720 / float64(max(1, h)), width
+}
+
+func pushFrame(timeline *states.ReplayTimeline) {
 	profiler.StartGroup("App.pushFrame", profiler.PDraw)
 	profiler.ResetStats()
 
@@ -988,6 +1026,9 @@ func pushFrame() {
 
 	if player != nil {
 		player.Draw(0)
+	}
+	if timeline != nil {
+		timeline.Draw()
 	}
 
 	if lastSamples > 0 {

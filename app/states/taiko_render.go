@@ -3,6 +3,7 @@ package states
 import (
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/wieku/danser-go/app/beatmap"
@@ -20,6 +21,8 @@ var (
 	taikoCentre = color.NewRGB(1, 0.29, 0.19)
 	taikoRim    = color.NewRGB(0.30, 0.68, 0.85)
 )
+
+const taikoLongNoteHeadSize = 65.0
 
 func (p *TaikoPlayer) paint(region texture.TextureRegion, x, y, w, h float64, tint color.Color) {
 	p.sprite(region, x, y, w, h, tint, false)
@@ -54,6 +57,9 @@ func (p *TaikoPlayer) Draw(_ float64) {
 	lane := newTaikoLane(width, height)
 	laneY, target := lane.center(), lane.target
 	now := p.chartTime()
+	if p.replayPreview != nil {
+		now = adjustedSongTime(*p.replayPreview, settings.SPEED, 0, false)
+	}
 	p.batch.Begin()
 	p.batch.SetCamera(mgl32.Ortho(0, float32(width), height, 0, -1, 1))
 	p.paint(p.pixel, width/2, height/2, width, height, taikoBlack)
@@ -78,17 +84,21 @@ func (p *TaikoPlayer) Draw(_ float64) {
 
 	p.drawMeasureLines(lane, width, now)
 	p.drawTarget(lane, now)
-	p.drawNotes(target, laneY, width, now)
-	p.drawFlyingNotes(target, laneY, now)
+	p.replayVisibleEnd = p.drawNotes(target, laneY, width, now) + p.ReplayTimingOffset()
+	if p.replayPreview == nil {
+		p.drawFlyingNotes(target, laneY, now)
+	}
 	if p.barLeft == nil {
 		p.drawDrum(90*lane.scale, laneY, now)
 	} else {
 		p.drawSkinnedDrum(lane, now)
 	}
-	if len(p.hudLayout) == 0 {
-		p.drawHUD(width, now)
+	if p.replayPreview == nil {
+		if len(p.hudLayout) == 0 {
+			p.drawHUD(width, now)
+		}
+		p.drawLazerExtras(width, now, lane)
 	}
-	p.drawLazerExtras(width, now, lane)
 	if p.replay.Live {
 		switch {
 		case p.paused:
@@ -137,8 +147,11 @@ func (p *TaikoPlayer) drawTarget(lane taikoLane, now float64) {
 		p.paint(p.disc, x, y, 86, 86, color.NewRGB(0.28, 0.28, 0.3))
 		p.paint(p.disc, x, y, 81, 81, taikoBlack)
 	}
+	if p.replayPreview != nil {
+		return
+	}
 	s := p.sim.Summary()
-	if s.LastResult == taiko.Pending || now-s.LastTime >= 270 {
+	if s.LastResult == taiko.Pending || now < s.LastTime || now-s.LastTime >= 270 {
 		return
 	}
 	result := s.LastResult
@@ -159,11 +172,16 @@ func (p *TaikoPlayer) drawTarget(lane taikoLane, now float64) {
 	p.centerText(x, y, 16, label, taikoBlack)
 }
 
-func (p *TaikoPlayer) drawNotes(target, y, width, now float64) {
+func (p *TaikoPlayer) drawNotes(target, y, width, now float64) float64 {
+	latest := now
 	noteRoom := width - target
-	for i := len(p.replay.Map.Notes) - 1; i >= 0; i-- {
+	first, end := p.visibleReplayNotes(now, noteRoom)
+	for i := end - 1; i >= first; i-- {
 		note := p.replay.Map.Notes[i]
-		state := p.sim.Note(i)
+		var state taiko.NoteState
+		if p.replayPreview == nil {
+			state = p.sim.Note(i)
+		}
 		if note.EndTime < now-130 || state.Result != taiko.Pending {
 			continue
 		}
@@ -177,13 +195,32 @@ func (p *TaikoPlayer) drawNotes(target, y, width, now float64) {
 			x = max(target, x)
 			if endX >= x {
 				p.drawLongNote(note.Kind, state, x, endX, y)
+				if x-taikoLongNoteHeadSize/2 < width {
+					// Stop at the screen edge when the end of the roll is still offscreen.
+					latest = max(latest, note.StartTime, min(note.EndTime, now+noteRoom/rate))
+				}
 			}
 			continue
 		}
 		if x >= target-54 {
 			p.drawNote(note, x, y, 1)
+			if x-taikoNoteSize(note.Strong)/2 < width {
+				latest = max(latest, note.StartTime)
+			}
 		}
 	}
+	return latest
+}
+
+func (p *TaikoPlayer) visibleReplayNotes(now, noteRoom float64) (int, int) {
+	notes := p.replay.Map.Notes
+	first := sort.SearchFloat64s(p.noteEndPrefix, now-130)
+	end := len(notes)
+	if noteRoom > 0 && p.minScrollRate > 0 {
+		last := now + 1650*(noteRoom+62)/(noteRoom*p.minScrollRate)
+		end = sort.Search(end, func(i int) bool { return notes[i].StartTime > last })
+	}
+	return first, end
 }
 
 func (p *TaikoPlayer) drawLongNote(kind beatmap.TaikoNoteKind, state taiko.NoteState, x, endX, y float64) {
@@ -192,11 +229,18 @@ func (p *TaikoPlayer) drawLongNote(kind beatmap.TaikoNoteKind, state taiko.NoteS
 		tint = color.NewRGBA(0.80, 0.61, 1, 0.95)
 	}
 	p.paint(p.pixel, (x+endX)/2, y, max(8, endX-x), 47, tint)
-	p.paint(p.disc, x, y, 65, 65, tint)
+	p.paint(p.disc, x, y, taikoLongNoteHeadSize, taikoLongNoteHeadSize, tint)
 	p.paint(p.disc, endX, y, 47, 47, tint)
 	if state.Hits > 0 {
 		p.centerText(x, y, 15, fmt.Sprintf("%d/%d", state.Hits, state.Required), taikoBlack)
 	}
+}
+
+func taikoNoteSize(strong bool) float64 {
+	if strong {
+		return 141
+	}
+	return 94
 }
 
 func (p *TaikoPlayer) drawNote(note beatmap.TaikoNote, x, y float64, alpha float32) {
@@ -205,10 +249,7 @@ func (p *TaikoPlayer) drawNote(note beatmap.TaikoNote, x, y float64, alpha float
 		tint = taikoRim
 	}
 	tint.A = alpha
-	size := 94.0
-	if note.Strong {
-		size *= 1.5
-	}
+	size := taikoNoteSize(note.Strong)
 	white := taikoWhite
 	white.A = alpha
 	image, overlay := p.note, p.overlay
@@ -238,6 +279,9 @@ func (p *TaikoPlayer) drawLegacySprite(image *texture.TextureRegion, x, y, scale
 func (p *TaikoPlayer) drawSkinnedDrum(lane taikoLane, now float64) {
 	const stableUnits = 1.6
 	p.drawLegacySprite(p.barLeft, 0, lane.top, lane.scale, 1, false, false)
+	if p.replayPreview != nil {
+		return
+	}
 	for i, at := range p.lastPress {
 		age := now - at
 		if age < 0 || age >= 150 {
@@ -287,11 +331,15 @@ func (p *TaikoPlayer) drawDrum(x, y, now float64) {
 	p.paint(p.disc, x, y, diameter-7, diameter-7, color.NewRGB(0.25, 0.25, 0.25))
 	p.paint(p.disc, x, y, diameter*0.72, diameter*0.72, taikoWhite)
 	p.paint(p.disc, x, y, diameter*0.67, diameter*0.67, taikoBlack)
+	if p.replayPreview != nil {
+		return
+	}
 	for i, time := range p.lastPress {
-		fade := max(0, 1-(now-time)/150)
-		if fade == 0 {
+		age := now - time
+		if age < 0 || age >= 150 {
 			continue
 		}
+		fade := 1 - age/150
 		inner := i < 2
 		radius := diameter * 0.67 / 2
 		sprite := p.drumInner

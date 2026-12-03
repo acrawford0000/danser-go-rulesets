@@ -1,6 +1,7 @@
 package states
 
 import (
+	"math"
 	"runtime"
 
 	"github.com/Zyko0/go-sdl3/sdl"
@@ -23,9 +24,22 @@ func adjustedSongTime(position, rate float64, inputOffset int, live bool) float6
 type songClock struct {
 	reported float64
 	observed uint64
+	seekTime float64
+	seeking  bool
+}
+
+func (c *songClock) seek(at float64) {
+	*c = songClock{seekTime: at, seeking: true}
 }
 
 func (c *songClock) update(position, reported, delta float64) float64 {
+	if c.seeking {
+		// The output mixer can still report the old time (or zero) briefly.
+		if math.Abs(reported-c.seekTime) > 45 && math.Abs(reported-position) > 45 {
+			return position + delta
+		}
+		c.seeking = false
+	}
 	previous := c.reported
 	c.reported = reported
 	c.observed = sdl.TicksNS()

@@ -124,6 +124,14 @@ func (bg *Background) SetTrack(track bass.ITrack) {
 	bg.triangles.SetTrack(track)
 }
 
+func (bg *Background) ResetStoryboard(beatMap *beatmap.BeatMap) {
+	if bg.storyboard != nil {
+		bg.storyboard.StopThread()
+		bg.storyboard = storyboard.NewStoryboard(beatMap)
+	}
+	bg.lastTime = 0
+}
+
 func (bg *Background) Update(time float64, x, y float64) {
 	if bg.lastTime == 0 {
 		bg.lastTime = time

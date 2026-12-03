@@ -1219,6 +1219,11 @@ func (slider *Slider) DrawApproach(time float64, color color2.Color, batch *batc
 	slider.startCircle.DrawApproach(time, color, batch)
 }
 
+// HitCircleVisible reports whether the slider's head circle is visible.
+func (slider *Slider) HitCircleVisible() bool {
+	return len(slider.scorePath) > 0 && slider.startCircle != nil && slider.startCircle.HitCircleVisible()
+}
+
 func (slider *Slider) GetType() Type {
 	return SLIDER
 }

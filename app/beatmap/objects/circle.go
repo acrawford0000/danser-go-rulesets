@@ -414,6 +414,12 @@ func (circle *Circle) DrawApproach(time float64, color color2.Color, batch *batc
 	circle.approachCircle.Draw(time, batch)
 }
 
+// HitCircleVisible reports whether the circle sprite has faded into view.
+func (circle *Circle) HitCircleVisible() bool {
+	return circle.hitCircle != nil && circle.hitCircle.Texture != nil && circle.hitCircle.GetAlpha() >= 0.01 &&
+		(circle.hitFade == nil || circle.hitFade.GetValue() > 0)
+}
+
 func (circle *Circle) GetType() Type {
 	return CIRCLE
 }

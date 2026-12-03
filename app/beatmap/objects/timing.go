@@ -171,6 +171,38 @@ func (tim *Timings) GetOriginalPointAt(time float64) TimingPoint {
 	return tim.originalPoints[max(0, index-1)]
 }
 
+// StepBeat returns the next or previous beat on the chart's timing grid.
+// Each uninherited timing point starts a new grid.
+func (tim *Timings) StepBeat(at float64, forward bool) float64 {
+	// Tolerate rounding when a previously calculated beat is stepped again.
+	const tolerance = 1e-6 // milliseconds
+	edge := at - tolerance
+	if forward {
+		edge = at + tolerance
+	}
+	points := tim.originalPoints
+	i := sort.Search(len(points), func(i int) bool {
+		return points[i].Time > edge
+	})
+	point := tim.defaultTimingPoint
+	if len(points) > 0 {
+		point = points[max(0, i-1)]
+	}
+	length := point.GetBaseBeatLength()
+	if !(length > 0) || math.IsInf(length, 0) {
+		length = tim.defaultTimingPoint.GetBaseBeatLength()
+	}
+	beat := (edge - point.Time) / length
+	if forward {
+		next := point.Time + (math.Floor(beat)+1)*length
+		if i < len(points) {
+			next = min(next, points[i].Time)
+		}
+		return next
+	}
+	return point.Time + (math.Ceil(beat)-1)*length
+}
+
 func (tim *Timings) GetScoringDistance() float64 {
 	return (100 * tim.SliderMult) / tim.TickRate
 }
