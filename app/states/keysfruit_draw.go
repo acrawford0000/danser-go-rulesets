@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/wieku/danser-go/app/beatmap/difficulty"
@@ -38,7 +39,7 @@ type catchArt struct {
 	fruits, overlays                               [4]*texture.TextureRegion
 	droplet, dropletOverlay, banana, bananaOverlay *texture.TextureRegion
 	idle, kiai, fail                               *texture.TextureRegion
-	hyper, hyperFruit                              color.Color
+	hyper, hyperFruit, hyperAfterImage             color.Color
 }
 
 func asset(name string) *texture.TextureRegion {
@@ -161,8 +162,10 @@ func (p *KeysFruitPlayer) loadArt() {
 	}
 
 	v := skin.ModeINI("CatchTheBeat", "")
-	p.catch.hyper = iniColor(v["hyperdash"], color.NewRGB(1, 0.20, 0.27))
-	p.catch.hyperFruit = iniColor(v["hyperdashfruit"], p.catch.hyper)
+	colours := skin.ModeINI("Colours", "")
+	p.catch.hyper = iniColor(cmp.Or(v["hyperdash"], colours["hyperdash"]), color.NewRGB(1, 0, 0))
+	p.catch.hyperFruit = iniColor(cmp.Or(v["hyperdashfruit"], colours["hyperdashfruit"]), p.catch.hyper)
+	p.catch.hyperAfterImage = iniColor(cmp.Or(v["hyperdashafterimage"], colours["hyperdashafterimage"]), p.catch.hyper)
 	for i, name := range [...]string{"pear", "grapes", "apple", "orange"} {
 		p.catch.fruits[i] = asset("fruit-" + name)
 		p.catch.overlays[i] = asset("fruit-" + name + "-overlay")
@@ -207,38 +210,33 @@ func (p *KeysFruitPlayer) Draw(_ float64) {
 		scale := max(width/float64(bg.Width), height/float64(bg.Height))
 		p.sprite(bg, width/2, height/2, float64(bg.Width)*scale, float64(bg.Height)*scale, color.NewRGB(0.21, 0.21, 0.22))
 	}
+	var latest float64
 	if p.session.Chart.Keys > 0 {
-		p.drawMania(width, now)
-	} else {
-		p.drawCatch(width, now)
-	}
-	score := p.sim.Score
-	p.font.DrawOrigin(p.batch, width-17, 16, vector.TopRight, 23, true, fmt.Sprintf("%.2f%%   %dx", score.Accuracy()*100, score.Combo))
-	if p.performanceAvailable {
-		stats := fmt.Sprintf("%.2f stars", p.performance.Stars)
-		if pp := p.performance.PP; pp != nil {
-			label := "Result"
-			if p.session.Replay != nil {
-				label = "Replay"
-			}
-			stats += fmt.Sprintf("   %s %.1f pp", label, *pp)
+		latest = p.drawMania(width, now)
+		if time.Now().Before(p.scrollSpeedNoticeUntil) {
+			p.font.DrawOrigin(p.batch, width-17, 115, vector.TopRight, 16, true, fmt.Sprintf("Scroll speed %.2f×", p.maniaSpeedMultiplier()))
 		}
-		p.font.DrawOrigin(p.batch, width-17, 46, vector.TopRight, 15, false, stats)
+	} else {
+		latest = p.drawCatch(width, now)
 	}
+	p.replayVisibleEnd = latest + p.ReplayTimingOffset()
+	score := p.sim.Score
+	p.font.DrawOrigin(p.batch, width-17, 12, vector.TopRight, 36, true, fmt.Sprintf("%08d", p.displayScore(now)))
+	p.font.DrawOrigin(p.batch, width-17, 59, vector.TopRight, 23, true, fmt.Sprintf("%.2f%%   %dx", score.Accuracy()*100, score.Combo))
+	p.font.DrawOrigin(p.batch, width-17, 90, vector.TopRight, 16, true, p.performanceLabel(now))
 	if p.paused && p.session.Replay == nil {
 		p.font.DrawOrigin(p.batch, width/2, 555, vector.Centre, 22, false, "Paused · F10 to resume")
 	}
 	if p.finished && p.session.Replay == nil {
 		p.font.DrawOrigin(p.batch, width/2, 555, vector.Centre, 22, false, "Finished · "+settings.Input.RestartKey+" to restart")
 	}
-	if !settings.RECORD && (settings.Graphics.ShowFPS || settings.DEBUG) && p.frameTime.GetAverage() > 0 {
-		p.font.DrawOrigin(p.batch, width-8, height-8, vector.BottomRight, 12, true, fmt.Sprintf("%.0f fps (%.2f ms)", p.frameTime.GetFPS(), p.frameTime.GetAverage()))
-	}
+	p.fps.drawHUD(p.batch, p.font, width, height)
 	p.batch.End()
 }
 
-func (p *KeysFruitPlayer) drawMania(width, now float64) {
+func (p *KeysFruitPlayer) drawMania(width, now float64) float64 {
 	m := p.mania
+	latest := now
 	var full float64
 	for _, c := range m.columns {
 		full += c.width + c.spacing
@@ -252,7 +250,9 @@ func (p *KeysFruitPlayer) drawMania(width, now float64) {
 	if settings.Input.Mania.Upscroll {
 		line, dir = 720-line, -1
 	}
-	speed := 0.55 * max(0.25, settings.Input.Mania.ScrollSpeed) / settings.SPEED
+	speed := 0.55 * p.maniaSpeedMultiplier() / settings.SPEED
+	// Both scroll directions have the same distance from the entry edge to the judgement line.
+	edgeTime := now + m.line/speed
 	var centres [10]float64
 	x := start
 	for i, c := range m.columns {
@@ -308,18 +308,34 @@ func (p *KeysFruitPlayer) drawMania(width, now float64) {
 		x := centres[o.Lane]
 		y := line - (o.Time-now)*speed*dir
 		if o.End > o.Time {
-			if state.Holding && now > o.Time {
-				y = line
-			}
 			tail := line - (o.End-now)*speed*dir
+			if state.Holding && !state.Broken && state.Head != keysfruit.Miss && now > o.Time {
+				y = line
+				tail = line - max(0, o.End-now)*speed*dir
+			}
 			headY, headHeight := maniaNoteGeometry(c.head, p.mania.noteWidth, y, dir)
 			tailY, tailHeight := maniaNoteGeometry(c.tail, p.mania.noteWidth, tail, -dir)
-			p.artSprite(c.body, x, (tailY+headY)/2, c.width, dir*max(1, math.Abs(tailY-headY)), p.pixel, c.tint)
+			bodyY := (tailY + headY) / 2
+			bodyHeight := max(0, dir*(headY-tailY))
+			if bodyHeight > 0 {
+				p.artSprite(c.body, x, bodyY, c.width, dir*bodyHeight, p.pixel, c.tint)
+			}
 			p.artSprite(c.tail, x, tailY, c.width, tailHeight, p.pixel, c.tint)
 			p.artSprite(c.head, x, headY, c.width, headHeight, p.pixel, c.tint)
+			switch {
+			case nativeSpriteVisible(tailY, tailHeight):
+				latest = max(latest, o.End)
+			case bodyHeight > 0 && nativeSpriteVisible(bodyY, bodyHeight):
+				latest = max(latest, o.Time, min(o.End, edgeTime))
+			case nativeSpriteVisible(headY, headHeight):
+				latest = max(latest, o.Time)
+			}
 		} else {
 			centerY, height := maniaNoteGeometry(c.note, p.mania.noteWidth, y, dir)
 			p.artSprite(c.note, x, centerY, c.width, height, p.pixel, c.tint)
+			if nativeSpriteVisible(centerY, height) {
+				latest = max(latest, o.Time)
+			}
 		}
 	}
 	if !m.keysUnderNotes {
@@ -341,6 +357,7 @@ func (p *KeysFruitPlayer) drawMania(width, now float64) {
 			p.font.DrawOrigin(p.batch, center, judgeY, vector.Centre, 23, false, s.Last.String())
 		}
 	}
+	return latest
 }
 
 func (p *KeysFruitPlayer) drawManiaReceptors(centres [10]float64, direction float64) {
@@ -370,6 +387,11 @@ func maniaNoteGeometry(image *texture.TextureRegion, noteWidth, anchorY, directi
 	return anchorY - signedHeight/2, signedHeight
 }
 
+func nativeSpriteVisible(y, height float64) bool {
+	half := math.Abs(height) / 2
+	return y+half > 0 && y-half < 720
+}
+
 func catchPlayfield(width float64) (span, plateY, travel float64) {
 	const height = 720.
 	gameScale := min(width/1024, height/768)
@@ -379,7 +401,7 @@ func catchPlayfield(width float64) (span, plateY, travel float64) {
 	return span, plateY, 440 * objectScale
 }
 
-func (p *KeysFruitPlayer) drawCatch(width, now float64) {
+func (p *KeysFruitPlayer) drawCatch(width, now float64) float64 {
 	span, plateY, travel := catchPlayfield(width)
 	origin := (width - span) / 2
 	scale := span / 512
@@ -389,6 +411,7 @@ func (p *KeysFruitPlayer) drawCatch(width, now float64) {
 		preempt = difficulty.DifficultyRate(p.session.Chart.Metadata.Diff.GetBaseAR()*0.5, 1800, 1200, 450)
 	}
 	objects := p.session.Chart.Objects
+	latest := now
 	for p.firstVisible < len(objects) && objects[p.firstVisible].Time < now {
 		p.firstVisible++
 	}
@@ -422,37 +445,48 @@ func (p *KeysFruitPlayer) drawCatch(width, now float64) {
 			artScale *= 0.75
 			image, overlay = p.catch.banana, p.catch.bananaOverlay
 		}
+		visible := false
 		if image != nil {
 			w, h := catchFruitSize(image, artScale)
 			if o.HyperTarget >= 0 {
 				p.rotatedSprite(*image, x, y, w*1.2, h*1.2, angle, p.catch.hyperFruit)
+				visible = catchFruitVisible(y, w*1.2, h*1.2, angle)
 			}
 			p.rotatedSprite(*image, x, y, w, h, angle, taikoWhite)
+			visible = visible || catchFruitVisible(y, w, h, angle)
 		} else {
 			if o.HyperTarget >= 0 {
 				p.sprite(p.disc, x, y, size*artScale+6, size*artScale+6, p.catch.hyperFruit)
+				visible = nativeSpriteVisible(y, size*artScale+6)
 			}
 			p.sprite(p.disc, x, y, size*artScale, size*artScale, tint)
+			visible = visible || nativeSpriteVisible(y, size*artScale)
 		}
 		if overlay != nil {
 			w, h := catchFruitSize(overlay, artScale)
 			p.rotatedSprite(*overlay, x, y, w, h, angle, taikoWhite)
+			visible = visible || catchFruitVisible(y, w, h, angle)
+		}
+		if visible {
+			latest = max(latest, o.Time)
 		}
 	}
-	x := origin + p.sim.X*scale
 	catcher := p.catch.idle
 	if p.sim.Score.Last == keysfruit.Miss && now-p.sim.Score.LastTime < 300 {
 		catcher = p.catch.fail
 	} else if p.session.Chart.Metadata.Timings.GetPointAt(now).Kiai {
 		catcher = p.catch.kiai
 	}
-	if catcher != nil {
-		spriteScale := 0.35 * csScale * scale
-		w, h := spriteScale*float64(catcher.Width), spriteScale*float64(catcher.Height)
-		p.sprite(*catcher, x, plateY+(h/2-16*spriteScale), w, h, taikoWhite)
-	} else {
-		p.sprite(p.pixel, x, plateY+6, p.session.Chart.CatchWidth*scale, 12, taikoWhite)
+	p.drawCatcher(catcher, origin, plateY, scale, csScale, now)
+	return latest
+}
+
+func catchFruitVisible(y, width, height, angle float64) bool {
+	if y >= 0 && y <= 720 {
+		return true
 	}
+	sin, cos := math.Sincos(angle)
+	return nativeSpriteVisible(y, math.Abs(sin)*width+math.Abs(cos)*height)
 }
 
 func catchFruitSize(image *texture.TextureRegion, scale float64) (float64, float64) {

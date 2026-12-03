@@ -18,7 +18,6 @@ import (
 	"github.com/wieku/danser-go/app/utils"
 	"github.com/wieku/danser-go/framework/bass"
 	"github.com/wieku/danser-go/framework/files"
-	"github.com/wieku/danser-go/framework/frame"
 	"github.com/wieku/danser-go/framework/graphics/batch"
 	"github.com/wieku/danser-go/framework/graphics/font"
 	"github.com/wieku/danser-go/framework/graphics/shape"
@@ -46,7 +45,7 @@ type TaikoPlayer struct {
 	sim                                                 *taiko.Simulation
 	track                                               *bass.TrackBass
 	clock                                               songClock
-	frameTime                                           frame.Counter
+	fps                                                 nativeFPS
 	time, start, end                                    float64
 	started, finished                                   bool
 	lastPress                                           [4]float64
@@ -240,9 +239,7 @@ func (p *TaikoPlayer) GetTimeOffset() float64  { return p.time - p.start }
 func (p *TaikoPlayer) GetRunningTime() float64 { return p.end - p.start }
 
 func (p *TaikoPlayer) Update(delta float64) bool {
-	if !settings.RECORD && delta > 0 {
-		p.frameTime.PutSample(delta)
-	}
+	p.fps.update.sample()
 	if p.finished {
 		return true
 	}

@@ -193,6 +193,11 @@ func (t *ReplayTimeline) Scroll(y, amount float64) {
 	t.queue(t.seekPosition() - amount*replayWheelStep)
 }
 
+func (t *ReplayTimeline) OwnsScroll(x, y float64) bool {
+	return t.dragging || t.visible && y >= replayPanel && y <= replayHeight ||
+		x >= 12 && x <= 155 && y >= t.tabTop() && y <= t.tabTop()+24
+}
+
 func (t *ReplayTimeline) UpdateInput(x, width float64, leftDown, focused bool) {
 	if !t.dragging {
 		return

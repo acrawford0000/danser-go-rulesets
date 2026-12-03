@@ -155,8 +155,10 @@ type launcher struct {
 
 	beatmaps []*beatmap.BeatMap
 
-	configList    []string
-	currentConfig *settings.Config
+	configList        []string
+	currentConfig     *settings.Config
+	lazerReplayQuery  string
+	lazerReplayScroll float32
 
 	newDefault bool
 
@@ -1141,7 +1143,7 @@ func (l *launcher) trySelectReplaysFromPaths(p []string) {
 	}
 }
 
-func (l *launcher) trySelectReplay(replay *knockoutReplay) {
+func (l *launcher) trySelectReplay(replay *knockoutReplay) bool {
 	if replay.parsedReplay.PlayMode == beatmap.ModeTaiko {
 		lib, libraryErr := l.currentConfig.General.LazerLibrary()
 		songs := ""
@@ -1154,7 +1156,7 @@ func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 				log.Println(libraryErr)
 			}
 			showMessage(mError, "Couldn't find the Taiko replay's beatmap: %s", err)
-			return
+			return false
 		}
 		l.resetSongPicker()
 		launcherConfig.CurrentMode = Replay
@@ -1165,9 +1167,8 @@ func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 		}
 		l.bld.setReplay(replay.parsedReplay)
 		replay.parsedReplay.ReplayData = nil
-		return
+		return true
 	}
-	l.bld.taikoBeatmap = ""
 	for _, bMap := range l.beatmaps {
 		mode := int64(replay.parsedReplay.PlayMode)
 		if strings.EqualFold(bMap.MD5, replay.parsedReplay.BeatmapMD5) && (bMap.Mode == mode || mode == beatmap.ModeCatch && bMap.Mode == 0) {
@@ -1175,17 +1176,19 @@ func (l *launcher) trySelectReplay(replay *knockoutReplay) {
 			launcherConfig.CurrentMode = Replay
 			l.bld.replayPath = replay.path
 			l.bld.setMap(bMap)
+			l.bld.taikoBeatmap = ""
 			if mode != 0 && bMap.LazerChart == nil {
 				l.bld.taikoBeatmap = bMap.ChartPath()
 			}
 			l.bld.setReplay(replay.parsedReplay)
 			replay.parsedReplay.ReplayData = nil
 
-			return
+			return true
 		}
 	}
 
 	showMessage(mError, "Replay uses an unknown map. Please download the map beforehand.")
+	return false
 }
 
 func (l *launcher) resetSongPicker() {
@@ -1446,32 +1449,58 @@ func (l *launcher) selectLazerReplay() {
 		showMessage(mInfo, "No local osu!lazer replays have a matching supported chart.")
 		return
 	}
-	var query string
-	popup := newPopupF("osu!lazer replays", popBig, func() {
+	popup := newPopup("osu!lazer replays", popBig)
+	restore := true
+	var filtered []replayOption
+	popup.internalDraw = func() {
+		if restore {
+			imgui.SetKeyboardFocusHere()
+		}
 		imgui.SetNextItemWidth(-1)
-		searchBox("##lazer-replay-search", &query)
-		needle := strings.ToLower(strings.TrimSpace(query))
-		imgui.BeginChildStr("##lazer-replays")
-		shown := 0
-		for _, item := range options {
-			if !strings.Contains(item.search, needle) {
-				continue
-			}
-			if imgui.SelectableBoolV(item.label+"##"+item.key, false, 0, vzero()) {
-				if replay, err := l.readReplay(item.path); err != nil {
-					showMessage(mError, "%s", err)
-				} else {
-					l.trySelectReplay(replay)
-					imgui.CloseCurrentPopup()
+		changed := searchBox("##lazer-replay-search", &l.lazerReplayQuery)
+		if changed {
+			l.lazerReplayScroll = 0
+		}
+		if restore || changed {
+			needle := strings.ToLower(strings.TrimSpace(l.lazerReplayQuery))
+			filtered = filtered[:0]
+			for _, option := range options {
+				if strings.Contains(option.search, needle) {
+					filtered = append(filtered, option)
 				}
 			}
-			shown++
-			if shown == 200 {
-				break
+			imgui.SetNextWindowScroll(vec2(-1, l.lazerReplayScroll))
+			restore = false
+		}
+		imgui.BeginChildStr("##lazer-replays")
+		l.lazerReplayScroll = imgui.ScrollY()
+		var selected *replayOption
+		if len(filtered) == 0 {
+			imgui.TextUnformatted("No matching replays.")
+		} else {
+			clipper := imgui.NewListClipper()
+			clipper.Begin(int32(len(filtered)))
+			for clipper.Step() {
+				for i := clipper.DisplayStart(); i < clipper.DisplayEnd(); i++ {
+					item := &filtered[i]
+					if imgui.SelectableBoolV(item.label+"##"+item.key, false, 0, vzero()) {
+						selected = item
+					}
+				}
 			}
+			clipper.Destroy()
 		}
 		imgui.EndChild()
-	})
+		if selected != nil {
+			replay, err := l.readReplay(selected.path)
+			if err != nil {
+				showMessage(mError, "%s", err)
+			} else if l.trySelectReplay(replay) {
+				popup.opened = false
+				imgui.CloseCurrentPopup()
+			}
+		}
+	}
 	l.openPopup(popup)
 }
 
@@ -2034,6 +2063,7 @@ func (l *launcher) setConfig(s string) {
 }
 
 func (l *launcher) startDanser() {
+	playedProfile := l.bld.config
 	l.recordProgress = 0
 	l.recordStatus = ""
 	l.recordStatusSpeed = ""
@@ -2173,6 +2203,13 @@ func (l *launcher) startDanser() {
 	goroutines.Run(func() {
 		err = l.danserCmd.Wait()
 
+		goroutines.CallMain(func() {
+			if l.currentConfig != nil && l.bld.config == playedProfile {
+				if volumeErr := l.currentConfig.ReloadAudioVolumes(); volumeErr != nil {
+					log.Println("Could not reload gameplay volume settings:", volumeErr)
+				}
+			}
+		})
 		l.danserCleanup(err == nil)
 
 		restore := true

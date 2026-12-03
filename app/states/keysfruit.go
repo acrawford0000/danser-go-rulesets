@@ -8,7 +8,9 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/wieku/danser-go/app/audio"
 	"github.com/wieku/danser-go/app/beatmap/objects"
 	"github.com/wieku/danser-go/app/lazer"
@@ -16,7 +18,6 @@ import (
 	"github.com/wieku/danser-go/app/settings"
 	"github.com/wieku/danser-go/app/utils"
 	"github.com/wieku/danser-go/framework/bass"
-	"github.com/wieku/danser-go/framework/frame"
 	"github.com/wieku/danser-go/framework/graphics/batch"
 	"github.com/wieku/danser-go/framework/graphics/font"
 	"github.com/wieku/danser-go/framework/graphics/texture"
@@ -28,11 +29,12 @@ type KeysFruitPlayer struct {
 	sim                       *keysfruit.Simulation
 	track                     *bass.TrackBass
 	clock                     songClock
-	frameTime                 frame.Counter
+	fps                       nativeFPS
 	time, start, end          float64
 	started, paused, finished bool
 	liveKeys                  map[string]uint16
 	heldKeys                  uint16
+	physicalKeys              [sdl.SCANCODE_COUNT]uint16
 	inputOffset               int
 	batch                     *batch.QuadBatch
 	font                      *font.Font
@@ -40,12 +42,19 @@ type KeysFruitPlayer struct {
 	background                *texture.TextureSingle
 	namedSamples              map[string]*bass.Sample
 	mania                     maniaArt
+	maniaScrollSpeed          float64
+	scrollSpeedNoticeUntil    time.Time
 	catch                     catchArt
+	catchTrail                []catchTrailSample
 	firstVisible              int
+	replayVisibleEnd          float64
 	performance               lazer.Performance
 	performanceAvailable      bool
 	performanceUpdate         <-chan lazer.Performance
+	performanceInputs         chan lazer.PerformanceSample
 	cancelPerformance         context.CancelFunc
+	submittedJudgements       int
+	submittedAt               float64
 	replayMisses              []float64
 	missesReady               bool
 }
@@ -154,11 +163,14 @@ func (p *KeysFruitPlayer) resetSimulation() {
 		p.cancelPerformance = nil
 	}
 	p.performance.PP = nil
-	p.performanceUpdate = nil
+	p.performanceUpdate, p.performanceInputs = nil, nil
+	p.submittedJudgements, p.submittedAt = 0, 0
 	p.sim = keysfruit.NewSimulation(p.session, p.start)
 	p.time, p.clock, p.started, p.paused, p.finished = p.start, songClock{}, false, false, false
 	p.heldKeys = 0
+	clear(p.physicalKeys[:])
 	p.firstVisible = 0
+	p.catchTrail = p.catchTrail[:0]
 }
 
 func (p *KeysFruitPlayer) chartTime() float64 {
@@ -166,14 +178,8 @@ func (p *KeysFruitPlayer) chartTime() float64 {
 }
 
 func (p *KeysFruitPlayer) Update(delta float64) bool {
-	select {
-	case result := <-p.performanceUpdate:
-		p.performance, p.performanceAvailable, p.performanceUpdate = result, true, nil
-	default:
-	}
-	if !settings.RECORD && delta > 0 {
-		p.frameTime.PutSample(delta)
-	}
+	p.readPerformance()
+	p.fps.update.sample()
 	if p.finished || p.paused {
 		return p.finished
 	}
@@ -193,14 +199,12 @@ func (p *KeysFruitPlayer) Update(delta float64) bool {
 	}
 	p.time = min(p.end, target)
 	p.sim.Advance(p.chartTime())
+	p.submitPerformance(p.chartTime())
 	if p.time >= p.end {
 		p.track.Stop()
 		p.finished = true
 		score := p.sim.Score
 		log.Printf("Judgements: %d perfect, %d great, %d good, %d ok, %d meh, %d miss, %d bonus, max combo %d, accuracy %.2f%%", score.Counts[1], score.Counts[2], score.Counts[3], score.Counts[4], score.Counts[5], score.Counts[6], score.Bonus, score.MaxCombo, score.Accuracy()*100)
-		if p.session.Replay == nil && p.start <= p.session.Chart.Objects[0].Time && p.end >= float64(p.session.Chart.Metadata.Length)+220 {
-			p.calculateLivePP(score)
-		}
 	}
 	return p.finished
 }
@@ -219,6 +223,7 @@ func (p *KeysFruitPlayer) ReplayTimings() *objects.Timings {
 }
 
 func (p *KeysFruitPlayer) ReplayTimingOffset() float64 { return float64(settings.LOCALOFFSET) }
+func (p *KeysFruitPlayer) ReplayVisibleEnd() float64   { return p.replayVisibleEnd }
 
 func (p *KeysFruitPlayer) ReplayMisses() []float64 {
 	if !p.missesReady {
@@ -265,6 +270,7 @@ func (p *KeysFruitPlayer) SeekReplay(at float64) {
 		p.firstVisible = 0
 	}
 	p.time, p.started, p.paused, p.finished = at, true, wasPaused, false
+	p.catchTrail = p.catchTrail[:0]
 	p.sim.OnHit = nil
 	p.sim.Advance(p.chartTime())
 	p.sim.OnHit = p.playSample
@@ -309,7 +315,7 @@ func (p *KeysFruitPlayer) playSample(index int, tail bool) {
 
 func (p *KeysFruitPlayer) HandleKey(event gcontext.KeyEvent) bool {
 	if p.session.Replay != nil {
-		return false
+		return p.adjustReplayScrollSpeed(event)
 	}
 	name := strings.ToUpper(event.Name)
 	if event.Action == gcontext.Press {
@@ -317,6 +323,7 @@ func (p *KeysFruitPlayer) HandleKey(event gcontext.KeyEvent) bool {
 		case strings.ToUpper(settings.Input.RestartKey):
 			p.track.Stop()
 			p.resetSimulation()
+			p.loadOfficialPerformance()
 			return true
 		case "F10":
 			if p.started && !p.finished {
@@ -333,22 +340,59 @@ func (p *KeysFruitPlayer) HandleKey(event gcontext.KeyEvent) bool {
 		}
 	}
 	mask := p.liveKeys[name]
+	if event.Scancode > sdl.SCANCODE_UNKNOWN && event.Scancode < sdl.SCANCODE_COUNT {
+		if event.Action == gcontext.Press {
+			p.physicalKeys[event.Scancode] = mask
+		} else if held := p.physicalKeys[event.Scancode]; held != 0 {
+			// A modifier or layout change can give a physical key a different name on release.
+			mask = held
+			if event.Action == gcontext.Release {
+				p.physicalKeys[event.Scancode] = 0
+			}
+		}
+	}
 	if mask == 0 {
 		return false
 	}
+	before := p.heldKeys
 	switch event.Action {
 	case gcontext.Press:
 		p.heldKeys |= mask
 	case gcontext.Release:
 		p.heldKeys &^= mask
 	}
-	if p.started && !p.paused && !p.finished {
+	if p.heldKeys != before && p.started && !p.paused && !p.finished {
 		at := p.chartTime()
 		if p.track.GetState() == bass.MusicPlaying {
 			raw := p.clock.keyPosition(event, p.time, p.track.GetPosition()*1000, settings.SPEED)
 			at = max(at, adjustedSongTime(raw, settings.SPEED, p.inputOffset, true))
 		}
 		p.sim.SetKeys(at, p.heldKeys)
+	}
+	return true
+}
+
+func (p *KeysFruitPlayer) maniaSpeedMultiplier() float64 {
+	return min(4, max(0.25, cmp.Or(p.maniaScrollSpeed, settings.Input.Mania.ScrollSpeed)))
+}
+
+func (p *KeysFruitPlayer) adjustReplayScrollSpeed(event gcontext.KeyEvent) bool {
+	if p.session.Chart.Keys == 0 || event.Mod&(sdl.KMOD_ALT|sdl.KMOD_CTRL|sdl.KMOD_GUI) != 0 ||
+		strings.EqualFold(event.Name, settings.Input.ScreenshotKey) {
+		return false
+	}
+	var change float64
+	switch event.Name {
+	case "F3":
+		change = -0.1
+	case "F4":
+		change = 0.1
+	default:
+		return false
+	}
+	if event.Action == gcontext.Press || event.Action == gcontext.Repeat {
+		p.maniaScrollSpeed = min(4, max(0.25, p.maniaSpeedMultiplier()+change))
+		p.scrollSpeedNoticeUntil = time.Now().Add(1500 * time.Millisecond)
 	}
 	return true
 }

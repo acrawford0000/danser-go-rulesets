@@ -16,6 +16,8 @@ type Frame struct {
 	Keys    uint16
 }
 
+const catchDashKey = 1 << 2
+
 func decodeFrames(header *rplpa.Replay, keys int) ([]Frame, error) {
 	if header == nil {
 		return nil, nil
@@ -44,7 +46,7 @@ func decodeFrames(header *rplpa.Replay, keys int) ([]Frame, error) {
 				return nil, fmt.Errorf("invalid Mania key mask in replay frame %d", i)
 			}
 		} else if raw.KeyPressed != nil && raw.KeyPressed.LeftClick && !raw.KeyPressed.RightClick && !raw.KeyPressed.Key1 && !raw.KeyPressed.Key2 && !raw.KeyPressed.Smoke {
-			frame.Keys = 4
+			frame.Keys = catchDashKey
 		}
 		frames = append(frames, frame)
 	}
@@ -82,6 +84,10 @@ type Score struct {
 	Last                                Result
 	LastTime                            float64
 	earned, possible                    float64
+	comboPortion, maximumCombo          float64
+	judged, maximumJudgements           int
+	catchScore                          bool
+	fruits, tinyDroplets                int
 }
 
 func (s Score) Accuracy() float64 {
@@ -89,6 +95,62 @@ func (s Score) Accuracy() float64 {
 		return 1
 	}
 	return s.earned / s.possible
+}
+
+func (s Score) Judged() int { return s.judged }
+
+func (s Score) Complete() bool { return s.maximumJudgements > 0 && s.judged >= s.maximumJudgements }
+
+// Points is the normalized mode score. An official mod multiplier is applied
+// by the HUD after the installed score calculator supplies it.
+func (s Score) Points() float64 {
+	comboProgress := 0.0
+	if s.maximumCombo > 0 {
+		comboProgress = s.comboPortion / s.maximumCombo
+	}
+	if s.catchScore {
+		tinyPortion := 400_000 * float64(s.tinyDroplets) / float64(max(1, s.tinyDroplets+s.fruits))
+		tinyProgress := float64(s.CatchHits[TinyDroplet]) / float64(max(1, s.tinyDroplets))
+		return (1_000_000-tinyPortion)*comboProgress + tinyPortion*tinyProgress + 200*float64(s.Bonus)
+	}
+	accuracy := s.Accuracy()
+	progress := float64(s.judged) / float64(max(1, s.maximumJudgements))
+	return 150_000*comboProgress + 850_000*math.Pow(accuracy, 2+2*accuracy)*progress
+}
+
+func comboWeight(combo, cap int) float64 {
+	return max(0.5, math.Log2(float64(min(combo, cap)))/2)
+}
+
+func (s *Score) setMaximum(chart *Chart) {
+	s.catchScore = chart.Keys == 0
+	combo := 0
+	for _, object := range chart.Objects {
+		if s.catchScore {
+			switch object.Kind {
+			case Fruit:
+				s.fruits++
+				combo++
+				s.maximumCombo += 300 * comboWeight(combo, 200)
+			case Droplet:
+				combo++
+				s.maximumCombo += 100 * comboWeight(combo, 200)
+			case TinyDroplet:
+				s.tinyDroplets++
+			case Banana:
+				continue
+			}
+		} else {
+			combo++
+			s.maximumCombo += 300 * comboWeight(combo, 400)
+			if object.End > object.Time {
+				combo++
+				s.maximumCombo += 300 * comboWeight(combo, 400)
+				s.maximumJudgements++
+			}
+		}
+		s.maximumJudgements++
+	}
 }
 
 type maniaDeadline struct {
@@ -104,6 +166,7 @@ type Simulation struct {
 	Keys                               uint16
 	X                                  float64
 	OnHit                              func(int, bool)
+	OnJudgement                        func(float64)
 	windows                            [6]float64
 	lanes                              [][]int
 	laneNext                           []int
@@ -118,6 +181,7 @@ type Simulation struct {
 func NewSimulation(session *Session, start float64) *Simulation {
 	c := session.Chart
 	s := &Simulation{Session: session, States: make([]ObjectState, len(c.Objects)), X: 256, time: min(0, start), hyperTarget: -1}
+	s.Score.setMaximum(c)
 	if c.Keys == 0 {
 		return s
 	}
@@ -288,11 +352,15 @@ func (s *Simulation) catchObject(index int, obj Object) {
 		}
 		return
 	}
+	s.Score.judged++
 	if obj.Kind == TinyDroplet {
 		s.Score.possible++
 		s.Score.Counts[s.States[index].Head]++
 		if hit {
 			s.Score.earned++
+		}
+		if s.OnJudgement != nil {
+			s.OnJudgement(obj.Time)
 		}
 		return
 	}
@@ -311,10 +379,17 @@ func (s *Simulation) catchObject(index int, obj Object) {
 
 func (s *Simulation) moveCatcher(to float64) {
 	if frames := s.Session.Frames; len(frames) > 0 {
-		s.X, s.Keys = catchReplayAt(frames, to)
+		x, keys := catchReplayAt(frames, to)
+		if s.hyperTarget >= 0 {
+			target := s.Session.Chart.Objects[s.hyperTarget].X
+			if (target-s.X)*(target-x) <= 0 {
+				s.hyperTarget = -1
+			}
+		}
+		s.X, s.Keys = x, keys
 	} else {
 		speed := 0.5
-		if s.Keys&4 != 0 {
+		if s.Dashing() {
 			speed = 1
 		}
 		direction := float64(int(s.Keys>>1&1) - int(s.Keys&1))
@@ -335,6 +410,18 @@ func (s *Simulation) moveCatcher(to float64) {
 	s.time = to
 }
 
+func (s *Simulation) Dashing() bool      { return s.Keys&catchDashKey != 0 }
+func (s *Simulation) HyperDashing() bool { return s.hyperTarget >= 0 && s.hyperSpeed > 1 }
+
+// CatchDashAt samples recorded movement and Shift state at a chart timestamp.
+func (s *Session) CatchDashAt(time float64) (x float64, dashing bool) {
+	if len(s.Frames) == 0 || time < s.Frames[0].Time {
+		return 0, false
+	}
+	x, keys := catchReplayAt(s.Frames, time)
+	return x, keys&catchDashKey != 0
+}
+
 func catchReplayAt(frames []Frame, time float64) (float64, uint16) {
 	i := sort.Search(len(frames), func(i int) bool { return frames[i].Time > time })
 	if i == 0 {
@@ -353,6 +440,7 @@ func (s *Simulation) judge(i int, result Result, time float64, tail bool) {
 	weight := [7]float64{0, 305, 300, 200, 100, 50, 0}
 	s.Score.earned += weight[result]
 	s.Score.possible += 305
+	s.Score.judged++
 	s.count(i, result, time, tail)
 }
 
@@ -361,11 +449,24 @@ func (s *Simulation) count(i int, result Result, time float64, tail bool) {
 	s.Score.Last, s.Score.LastTime = result, time
 	if result == Miss {
 		s.Score.Combo = 0
-		return
+	} else {
+		s.Score.Combo++
+		s.Score.MaxCombo = max(s.Score.MaxCombo, s.Score.Combo)
+		if s.Score.catchScore {
+			points := 300.0
+			if s.Session.Chart.Objects[i].Kind == Droplet {
+				points = 100
+			}
+			s.Score.comboPortion += points * comboWeight(s.Score.Combo, 200)
+		} else {
+			weights := [7]float64{0, 300, 300, 200, 100, 50, 0}
+			s.Score.comboPortion += weights[result] * comboWeight(s.Score.Combo, 400)
+		}
+		s.emit(i, tail)
 	}
-	s.Score.Combo++
-	s.Score.MaxCombo = max(s.Score.MaxCombo, s.Score.Combo)
-	s.emit(i, tail)
+	if s.OnJudgement != nil {
+		s.OnJudgement(time)
+	}
 }
 
 func (s *Simulation) emit(i int, tail bool) {

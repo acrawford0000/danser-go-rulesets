@@ -13,9 +13,9 @@ try
         return 0;
     }
 
-    if (args[0] == "--performance")
+    if (args[0] is "--performance" or "--performance-live")
     {
-        RulesetPerformance.Run();
+        RulesetPerformance.Run(args[0] == "--performance-live");
         return 0;
     }
 

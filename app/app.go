@@ -783,7 +783,7 @@ func mainLoopRecord() {
 				ffmpeg.PreFrame()
 
 				viewport.Push(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
-				pushFrame(nil)
+				pushFrame(nil, nil)
 				viewport.Pop()
 
 				ffmpeg.MakeFrame()
@@ -842,7 +842,7 @@ func mainLoopSS() {
 				fbo.Bind()
 
 				viewport.Push(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()))
-				pushFrame(nil)
+				pushFrame(nil, nil)
 				viewport.Pop()
 
 				utils.MakeScreenshot(int(settings.Graphics.GetWidth()), int(settings.Graphics.GetHeight()), output, false)
@@ -862,6 +862,10 @@ func mainLoopNormal() {
 		HandleKey(gcontext.KeyEvent) bool
 	})
 	timeline := states.NewReplayTimeline(player)
+	var volume *states.GameplayVolume
+	if timeline != nil || nativePlayer != nil || settings.PLAY || settings.KNOCKOUT {
+		volume = new(states.GameplayVolume)
+	}
 	watchPlayer, _ := player.(*states.Player)
 	lastFrameTime := qpc.GetMilliTimeF()
 	if nativePlayer != nil {
@@ -877,10 +881,16 @@ func mainLoopNormal() {
 					timeline.MouseButton(x, y, width, event.Down)
 				}
 			})
+		}
+		if volume != nil {
 			gcontext.RegisterListener(func(event gcontext.ScrollEvent) {
 				_, x, y := sdl.GetMouseState()
-				_, yUI, _ := replayCoordinates(x, y)
-				timeline.Scroll(yUI, float64(event.Y-event.X))
+				xUI, yUI, width := replayCoordinates(x, y)
+				if timeline != nil && timeline.OwnsScroll(xUI, yUI) {
+					timeline.Scroll(yUI, float64(event.Y-event.X))
+					return
+				}
+				volume.Scroll(player, xUI, yUI, width, float64(event.Y), qpc.GetMilliTimeF())
 			})
 		}
 		gcontext.RegisterListener(func(event gcontext.KeyEvent) {
@@ -955,7 +965,7 @@ func mainLoopNormal() {
 			watchPlayer.UpdateReplayFrame(now - lastFrameTime)
 		}
 		lastFrameTime = now
-		pushFrame(timeline)
+		pushFrame(timeline, volume)
 
 		if scheduleScreenshot {
 			w, h := gcontext.GetFramebufferSize()
@@ -984,6 +994,11 @@ func mainLoopNormal() {
 	})
 
 	settings.CloseWatcher()
+	if volume != nil {
+		if err := settings.SaveAudioVolumes(volume.Changes); err != nil {
+			log.Println("Could not save gameplay volume settings:", err)
+		}
+	}
 }
 
 func replayCoordinates(x, y float32) (float64, float64, float64) {
@@ -992,7 +1007,7 @@ func replayCoordinates(x, y float32) (float64, float64, float64) {
 	return float64(x) * width / float64(max(1, w)), float64(y) * 720 / float64(max(1, h)), width
 }
 
-func pushFrame(timeline *states.ReplayTimeline) {
+func pushFrame(timeline *states.ReplayTimeline, volume *states.GameplayVolume) {
 	profiler.StartGroup("App.pushFrame", profiler.PDraw)
 	profiler.ResetStats()
 
@@ -1029,6 +1044,11 @@ func pushFrame(timeline *states.ReplayTimeline) {
 	}
 	if timeline != nil {
 		timeline.Draw()
+	}
+	if volume != nil {
+		_, x, y := sdl.GetMouseState()
+		xUI, yUI, width := replayCoordinates(x, y)
+		volume.Draw(xUI, yUI, width, qpc.GetMilliTimeF())
 	}
 
 	if lastSamples > 0 {

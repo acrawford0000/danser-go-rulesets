@@ -17,14 +17,10 @@ func workerOutput(ctx context.Context, install, request string) ([]byte, error) 
 }
 
 func workerOutputWithInput(ctx context.Context, install, request string, input io.Reader) ([]byte, error) {
-	if _, err := bridgePath(); err != nil {
-		return nil, err
-	}
-	executable, err := os.Executable()
+	cmd, err := workerCommand(ctx, install, request)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, executable, workerFlag, install, request)
 	cmd.Stdin = input
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -33,6 +29,17 @@ func workerOutputWithInput(ctx context.Context, install, request string, input i
 		return nil, fmt.Errorf("%s", strings.TrimSpace(stderr.String()))
 	}
 	return data, err
+}
+
+func workerCommand(ctx context.Context, install, request string) (*exec.Cmd, error) {
+	if _, err := bridgePath(); err != nil {
+		return nil, err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return exec.CommandContext(ctx, executable, workerFlag, install, request), nil
 }
 
 // RunWorker handles an internal subprocess before Danser initializes graphics.

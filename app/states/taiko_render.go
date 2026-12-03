@@ -107,11 +107,7 @@ func (p *TaikoPlayer) Draw(_ float64) {
 			p.centerText(width/2, height*.83, 18, "Finished · "+settings.Input.RestartKey+" to restart", taikoWhite)
 		}
 	}
-	if !settings.RECORD && (settings.Graphics.ShowFPS || settings.DEBUG) && p.frameTime.GetAverage() > 0 {
-		fps := fmt.Sprintf("%.0f fps (%.2f ms)", p.frameTime.GetFPS(), p.frameTime.GetAverage())
-		p.font.DrawOriginRotationColor(p.batch, width-7, height-7, vector.BottomRight, 12, 0, true, taikoBlack, fps)
-		p.font.DrawOriginRotationColor(p.batch, width-8, height-8, vector.BottomRight, 12, 0, true, taikoWhite, fps)
-	}
+	p.fps.drawHUD(p.batch, p.font, width, height)
 	p.batch.End()
 }
 

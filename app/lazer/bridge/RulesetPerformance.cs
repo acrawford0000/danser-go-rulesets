@@ -4,12 +4,16 @@ using System.Text.Json;
 
 static class RulesetPerformance
 {
-    public static void Run()
+    private static readonly JsonSerializerOptions jsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    public static void Run(bool live)
     {
-        var request = JsonSerializer.Deserialize<Request>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+        string input = live ? Console.In.ReadLine() ?? "" : Console.In.ReadToEnd();
+        var request = JsonSerializer.Deserialize<Request>(input, jsonOptions)
                       ?? throw new ArgumentException("Missing performance request");
         var rulesetName = request.Mode switch
         {
+            "osu" => "Osu",
             "taiko" => "Taiko",
             "catch" => "Catch",
             "mania" => "Mania",
@@ -73,26 +77,68 @@ static class RulesetPerformance
         score.Statistics = processor.MaximumStatistics;
         double maxPP = performance.Calculate(score, attributes).Total;
 
-        double? pp = null;
-        if (request.Statistics is { Count: > 0 })
+        var multiplierContext = Activator.CreateInstance(GameType("Rulesets.Scoring.ScoreMultiplierContext"),
+            new object?[] { map.BeatmapInfo.Difficulty, null })!;
+        double multiplier = ruleset.CreateScoreMultiplierCalculator((dynamic)multiplierContext).CalculateFor(activeMods);
+        double stars = (double)attributes.StarRating;
+        var hitResult = GameType("Rulesets.Scoring.HitResult");
+        var statsType = typeof(Dictionary<,>).MakeGenericType(hitResult, typeof(int));
+        (double Time, object Attributes)[] timed = live || request.Samples is { Length: > 0 }
+            ? ((IEnumerable)difficulty.CalculateTimed(activeMods, CancellationToken.None)).Cast<object>()
+                .Select(entry => ((double)((dynamic)entry).Time, (object)((dynamic)entry).Attributes))
+                .OrderBy(entry => entry.Item1).ToArray()
+            : [];
+
+        double Calculate(Sample sample)
         {
-            var hitResult = GameType("Rulesets.Scoring.HitResult");
-            var statistics = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(hitResult, typeof(int)))!;
-            foreach (var (name, count) in request.Statistics)
+            if (sample.Statistics is not { Count: > 0 })
+                return 0;
+
+            var statistics = (IDictionary)Activator.CreateInstance(statsType)!;
+            foreach (var (name, count) in sample.Statistics)
             {
                 if (Enum.TryParse(hitResult, name.Replace("_", ""), ignoreCase: true, out var key) && key != null)
                     statistics[key] = count;
             }
             score.Statistics = (dynamic)statistics;
-            score.Accuracy = request.Accuracy;
-            score.MaxCombo = request.Combo;
+            score.Accuracy = sample.Accuracy;
+            score.MaxCombo = sample.Combo;
             score.IsLegacyScore = request.Legacy;
-            pp = performance.Calculate(score, attributes).Total;
+            if (sample.Complete || timed.Length == 0)
+                return performance.Calculate(score, attributes).Total;
+
+            int lo = 0, hi = timed.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (timed[mid].Time <= sample.Time)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            return performance.Calculate(score, (dynamic)timed[Math.Max(0, lo - 1)].Attributes).Total;
         }
-        JsonSerializer.Serialize(Console.OpenStandardOutput(), new Result((double)attributes.StarRating, maxPP, pp));
+
+        if (live)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new Result(stars, maxPP, null, multiplier, null)));
+            while (Console.In.ReadLine() is { } line)
+            {
+                var sample = JsonSerializer.Deserialize<Sample>(line, jsonOptions) ?? throw new ArgumentException("Missing performance sample");
+                Console.WriteLine(JsonSerializer.Serialize(new Result(stars, maxPP, Calculate(sample), multiplier, null)));
+            }
+            return;
+        }
+
+        double? pp = request.Statistics is { Count: > 0 }
+            ? Calculate(new Sample(0, request.Statistics, request.Accuracy, request.Combo, true))
+            : null;
+        var points = request.Samples?.Select(Calculate).ToArray();
+        JsonSerializer.Serialize(Console.OpenStandardOutput(), new Result(stars, maxPP, pp, multiplier, points));
     }
 
-    private record Request(string Mode, string Beatmap, Mod[]? Mods, Dictionary<string, int>? Statistics, double Accuracy, int Combo, bool Legacy);
+    private record Request(string Mode, string Beatmap, Mod[]? Mods, Dictionary<string, int>? Statistics, double Accuracy, int Combo, bool Legacy, Sample[]? Samples);
+    private record Sample(double Time, Dictionary<string, int>? Statistics, double Accuracy, int Combo, bool Complete);
     private record Mod(string Acronym, Dictionary<string, JsonElement>? Settings);
-    private record Result(double Stars, double MaxPP, double? PP);
+    private record Result(double Stars, double MaxPP, double? PP, double? ScoreMultiplier, double[]? Points);
 }
